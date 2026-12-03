@@ -31,9 +31,15 @@ BIG_SLOTS="${BIG_SLOTS:-1}"
 WIDE_ROWS="${WIDE_ROWS:-640}"
 ENABLE_VISION="${ENABLE_VISION:-0}"
 VISION_PORT="${VISION_PORT:-18950}"
+# Local additions (.env): the chat encoding (1017, or v41 for the first DeepSeek-V4.1-Flash release),
+# another tokenizer file, and more dsfront arguments (e.g. --thinking --effort 25).
+ENCODING="${ENCODING:-1017}"
+TOKENIZER_FILE="${TOKENIZER_FILE:-}"
+FRONT_EXTRA="${FRONT_EXTRA:-}"
 
 TOKENIZER="$DATA_DIR/ckpt-official/tokenizer.json"
 [ "$MODEL_VARIANT" = "abliterated" ] && [ -f "$DATA_DIR/ckpt-ablit/tokenizer.json" ] && TOKENIZER="$DATA_DIR/ckpt-ablit/tokenizer.json"
+[ -n "$TOKENIZER_FILE" ] && TOKENIZER="$TOKENIZER_FILE"
 
 export FLEET="$FLEET_CONF"
 test -f "$FLEET" || { echo "ERROR: Missing $FLEET (copy fleet.conf.example -> fleet.conf)"; exit 1; }
@@ -138,9 +144,10 @@ export DSGB10_ADDR="$LISTEN_ADDR"
 export DSGB10_PORT="$LISTEN_PORT"
 export DSGB10_KEY_FILE="$API_KEY_FILE"
 export DSGB10_ENGINE_ARGS="${ARGS[*]} ${PICO_EXTRA:-}"
-export DSGB10_FRONT_ARGS="--tokenizer $TOKENIZER --model-name $MODEL_NAME --encoding 1017 --prediction --max-image-rows-in-flight 40000"
+export DSGB10_FRONT_ARGS="--tokenizer $TOKENIZER --model-name $MODEL_NAME --encoding $ENCODING --prediction --max-image-rows-in-flight 40000"
 [ "$ENABLE_VISION" = "1" ] && DSGB10_FRONT_ARGS="$DSGB10_FRONT_ARGS --vision-addr 127.0.0.1:$VISION_PORT"
+[ -n "$FRONT_EXTRA" ] && DSGB10_FRONT_ARGS="$DSGB10_FRONT_ARGS $FRONT_EXTRA"
 
-echo "Starting Pico v2 (spark-max) | profile=$PROFILE | hairpin=$USE_HAIRPIN | port=$LISTEN_PORT"
+echo "Starting Pico v2 (spark-max) | profile=$PROFILE | hairpin=$USE_HAIRPIN | port=$LISTEN_PORT | encoding=$ENCODING | slots=$SLOTS/$BIG_SLOTS"
 cd "$SRC"
 exec engine/server/service.sh start
