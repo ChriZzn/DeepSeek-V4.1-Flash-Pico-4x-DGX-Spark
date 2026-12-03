@@ -11,7 +11,10 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 SRC="$ROOT/ds41f-4xgx10-switchless"
 
+# A profile named in the environment (PROFILE=lossless ./start.sh) wins over the one in .env.
+ENV_PROFILE="${PROFILE:-}"
 [ -f "$ROOT/.env" ] && source "$ROOT/.env"
+[ -n "$ENV_PROFILE" ] && PROFILE="$ENV_PROFILE"
 
 PROFILE="${PROFILE:-max-speed}"
 MODEL_VARIANT="${MODEL_VARIANT:-official}"
