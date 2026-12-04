@@ -150,6 +150,10 @@ case "$PROFILE" in
     ;;
 esac
 
+# Local addition: MS_SET="NAME=VALUE ..." (from .env or the environment) sets more engine variables after the
+# profile's own; the engine takes the last value of a variable. Example: MS_SET="THINK_EXACT=7".
+for kv in ${MS_SET:-}; do ARGS+=("--setenv" "DSGB10_${kv#DSGB10_}"); done
+
 if [ "$ENABLE_VISION" = "1" ]; then
   "$ROOT/vision-enc.sh" || echo "WARNING: vision sidecar failed to start; text serving continues."
 fi
@@ -163,6 +167,6 @@ export DSGB10_FRONT_ARGS="--tokenizer $TOKENIZER --model-name $MODEL_NAME --enco
 [ "$ENABLE_VISION" = "1" ] && DSGB10_FRONT_ARGS="$DSGB10_FRONT_ARGS --vision-addr 127.0.0.1:$VISION_PORT"
 [ -n "$FRONT_EXTRA" ] && DSGB10_FRONT_ARGS="$DSGB10_FRONT_ARGS $FRONT_EXTRA"
 
-echo "Starting Pico v2 (spark-max) | profile=$PROFILE${MS_DROP:+ without: $MS_DROP} | hairpin=$USE_HAIRPIN | port=$LISTEN_PORT | encoding=$ENCODING | slots=$SLOTS/$BIG_SLOTS"
+echo "Starting Pico v2 (spark-max) | profile=$PROFILE${MS_DROP:+ without: $MS_DROP}${MS_SET:+ set: $MS_SET} | hairpin=$USE_HAIRPIN | port=$LISTEN_PORT | encoding=$ENCODING | slots=$SLOTS/$BIG_SLOTS"
 cd "$SRC"
 exec engine/server/service.sh start
