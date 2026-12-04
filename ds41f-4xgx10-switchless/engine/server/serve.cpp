@@ -1092,6 +1092,11 @@ class Server {
     std::vector<Cand> cands;
     std::deque<Request> skipped;
     std::set<uint64_t> seen_sid;
+    // local patch (end-snapshot race): the sessions this batch's forks restore from. A resume drops its own
+    // state past its restart point (kStDrop releases the end snapshot), so a session may not be both resumed
+    // and a fork's base in one batch: the fork's kEnd plan, made before any op runs, would find no end
+    // snapshot ("state: session N has no end snapshot"). Such a request waits for the next round.
+    std::set<uint64_t> batch_src;
     std::vector<char> used_slot(slot_.size(), 0);
     auto pick_free = [&](int need) -> int {
       const int ns = (int)slot_.size();
@@ -1146,7 +1151,7 @@ class Server {
         Session* src = ex ? ex : (h.base_session_id ? find(h.base_session_id) : nullptr);
         if (ex) {
           is_existing = true;
-          if (!bp_warm || n > kBatchWarmMaxCtx || m_.state_info(ex->h).on_disk) {
+          if (!bp_warm || n > kBatchWarmMaxCtx || m_.state_info(ex->h).on_disk || batch_src.count(h.session_id)) {
             ok = false;
           } else if (ex->slot >= 0 && !fits(ex->slot, need)) {
             ok = false;
@@ -1168,7 +1173,7 @@ class Server {
         } else {
           bool warm_fork = false;
           if (src) {
-            if (m_.state_info(src->h).on_disk) {
+            if (m_.state_info(src->h).on_disk || seen_sid.count(h.base_session_id)) {
               ok = false;
             } else {
               const int p = std::min(lcp(src->hist, rq.prompt), n - 1);
@@ -1202,6 +1207,7 @@ class Server {
       }
       used_slot[s] = 1;
       seen_sid.insert(h.session_id);
+      if (src_id && src_id != h.session_id) batch_src.insert(src_id);
       cands.push_back(Cand{std::move(rq), s, need, src_id, is_existing, src_live, pl});
     }
     if ((int)cands.size() < min_n) {
