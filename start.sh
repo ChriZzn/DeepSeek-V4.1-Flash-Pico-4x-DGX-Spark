@@ -17,6 +17,7 @@ ENV_PROFILE="${PROFILE:-}"
 [ -n "$ENV_PROFILE" ] && PROFILE="$ENV_PROFILE"
 
 PROFILE="${PROFILE:-max-speed}"
+MS_DROP="${MS_DROP:-}"   # max-speed only: groups of approximations to leave out (see the profile below)
 MODEL_VARIANT="${MODEL_VARIANT:-official}"
 MODEL_NAME="${MODEL_NAME:-DeepSeek-V4.1-Flash-1017}"
 LISTEN_ADDR="${LISTEN_ADDR:-127.0.0.1 0.0.0.0}"
@@ -90,35 +91,46 @@ fi
 case "$PROFILE" in
   max-speed)
     test -f "$CF_MLP_FILE" || { echo "ERROR: Missing $CF_MLP_FILE"; exit 1; }
-    ARGS+=(
-      "--setenv" "DSGB10_CF_MLP=$CF_MLP_FILE"
-      "--setenv" "DSGB10_WIDE_FP4=15"
-      "--setenv" "DSGB10_WIDE_THRESH=0.12"
-      "--setenv" "DSGB10_WIDE_COST=24,2.2,70,0.24"
-      "--setenv" "DSGB10_L2PF=d:d0=30,da=25,db=35,dh=25/c2:plan=wqa+wqb+woa+wob+gate+sh13+sh2,u1=wob,u2=wob,u3=wob,u4=sh2,w1=60,w2=30,w3=15,w3i=30,w4=35"
-      "--setenv" "DSGB10_PF_ATTN32=3"
-      "--setenv" "DSGB10_PF_WOA_FP8=1"
-      "--setenv" "DSGB10_PF_DENSE_FP4=12"
-      "--setenv" "DSGB10_PF_MOE_FP4=1"
-      "--setenv" "DSGB10_PF_MHC_PARTS=1"
-      "--setenv" "DSGB10_PF_MHC_R=16"
-      "--setenv" "DSGB10_PF_MOE_AT=10"
-      "--setenv" "DSGB10_PF_MOE_AT_BF16=1"
-      "--setenv" "DSGB10_PF_MOE_BF16RS=1"
-      "--setenv" "DSGB10_DEC_FP4=15"
-      "--setenv" "DSGB10_DEC_FP4_SKIP=2"
-      "--setenv" "DSGB10_DEC_GATE=1"
-      "--setenv" "DSGB10_DRAFT_DYN=3"
-      "--setenv" "DSGB10_RELAX_P=0.005"
-      "--setenv" "DSGB10_RELAX_THRESH=0.05"
-      "--setenv" "DSGB10_RELAX_MAXT=0.25"
-      "--setenv" "DSGB10_RELAX_TGAP=1.8"
-      "--setenv" "DSGB10_RELAX_NOREP=2048"
-      "--setenv" "DSGB10_THINK_EXACT=1"
-      "--setenv" "DSGB10_MOE_PRUNE=0.14,4,1.0,1,0"
-      "--setenv" "DSGB10_OEA=1,24,9"
-      "--setenv" "DSGB10_MOE_PRUNE_WIDE=0.0,2,1"
-    )
+    # Local addition: MS_DROP="group ..." (from .env or the environment) leaves groups of this profile's
+    # approximations out; a dropped group runs as in the lossless profile. Groups:
+    #   decfp4   4-bit (MXFP4) decode weights and the FP8 router gate
+    #   prune    MoE expert pruning (solo and wide)
+    #   relax    relaxed draft acceptance
+    #   prefill  the 4-bit / FP8 prefill kernels
+    #   widefp4  4-bit weights and the BF16 wire in wide (many-stream) decode steps
+    ms_keep() { case " ${MS_DROP//,/ } " in *" $1 "*) return 1 ;; esac; return 0; }
+    ARGS+=("--setenv" "DSGB10_CF_MLP=$CF_MLP_FILE" "--setenv" "DSGB10_DRAFT_DYN=3" "--setenv" "DSGB10_THINK_EXACT=1")
+    if ms_keep widefp4; then
+      ARGS+=("--setenv" "DSGB10_WIDE_FP4=15" "--setenv" "DSGB10_WIDE_THRESH=0.12" "--setenv" "DSGB10_WIDE_COST=24,2.2,70,0.24")
+    else
+      ARGS+=("--setenv" "DSGB10_WIDE_COST=24,2.2,57,1.1" "--setenv" "DSGB10_WIDE_BF16RS=0")
+    fi
+    if ms_keep decfp4; then
+      ARGS+=(
+        "--setenv" "DSGB10_L2PF=d:d0=30,da=25,db=35,dh=25/c2:plan=wqa+wqb+woa+wob+gate+sh13+sh2,u1=wob,u2=wob,u3=wob,u4=sh2,w1=60,w2=30,w3=15,w3i=30,w4=35"
+        "--setenv" "DSGB10_DEC_FP4=15" "--setenv" "DSGB10_DEC_FP4_SKIP=2" "--setenv" "DSGB10_DEC_GATE=1"
+      )
+    else
+      ARGS+=("--setenv" "DSGB10_L2PF=d:d0=50,da=40,db=60,dh=35/c2:plan=wqa+wqb+woa+wob+gate+sh13+sh2,u1=wob,u2=wob,u3=wob,u4=sh2,w1=110,w2=50,w3=20,w3i=40,w4=60")
+    fi
+    if ms_keep prefill; then
+      ARGS+=(
+        "--setenv" "DSGB10_PF_ATTN32=3" "--setenv" "DSGB10_PF_WOA_FP8=1" "--setenv" "DSGB10_PF_DENSE_FP4=12"
+        "--setenv" "DSGB10_PF_MOE_FP4=1" "--setenv" "DSGB10_PF_MHC_PARTS=1" "--setenv" "DSGB10_PF_MHC_R=16"
+        "--setenv" "DSGB10_PF_MOE_AT=10" "--setenv" "DSGB10_PF_MOE_AT_BF16=1" "--setenv" "DSGB10_PF_MOE_BF16RS=1"
+      )
+    else
+      ARGS+=("--setenv" "DSGB10_PF_ATTN32=1" "--setenv" "DSGB10_PF_MOE_AT=0")
+    fi
+    if ms_keep relax; then
+      ARGS+=(
+        "--setenv" "DSGB10_RELAX_P=0.005" "--setenv" "DSGB10_RELAX_THRESH=0.05" "--setenv" "DSGB10_RELAX_MAXT=0.25"
+        "--setenv" "DSGB10_RELAX_TGAP=1.8" "--setenv" "DSGB10_RELAX_NOREP=2048"
+      )
+    fi
+    if ms_keep prune; then
+      ARGS+=("--setenv" "DSGB10_MOE_PRUNE=0.14,4,1.0,1,0" "--setenv" "DSGB10_OEA=1,24,9" "--setenv" "DSGB10_MOE_PRUNE_WIDE=0.0,2,1")
+    fi
     ;;
   lossless)
     test -f "$CF_MLP_LOSSLESS_FILE" || { echo "ERROR: Missing $CF_MLP_LOSSLESS_FILE"; exit 1; }
@@ -151,6 +163,6 @@ export DSGB10_FRONT_ARGS="--tokenizer $TOKENIZER --model-name $MODEL_NAME --enco
 [ "$ENABLE_VISION" = "1" ] && DSGB10_FRONT_ARGS="$DSGB10_FRONT_ARGS --vision-addr 127.0.0.1:$VISION_PORT"
 [ -n "$FRONT_EXTRA" ] && DSGB10_FRONT_ARGS="$DSGB10_FRONT_ARGS $FRONT_EXTRA"
 
-echo "Starting Pico v2 (spark-max) | profile=$PROFILE | hairpin=$USE_HAIRPIN | port=$LISTEN_PORT | encoding=$ENCODING | slots=$SLOTS/$BIG_SLOTS"
+echo "Starting Pico v2 (spark-max) | profile=$PROFILE${MS_DROP:+ without: $MS_DROP} | hairpin=$USE_HAIRPIN | port=$LISTEN_PORT | encoding=$ENCODING | slots=$SLOTS/$BIG_SLOTS"
 cd "$SRC"
 exec engine/server/service.sh start
