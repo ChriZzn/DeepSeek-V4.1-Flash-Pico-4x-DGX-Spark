@@ -120,6 +120,11 @@ __device__ int32_t g_rep_pos[kMaxUnits][kRepRing];
 __device__ int32_t g_rep_start[kMaxUnits];
 __device__ int32_t g_rep_end[kMaxUnits];
 __device__ uint8_t g_rep_init[kMaxUnits];
+// fq (DSGB10_FQ_RELAX_RUN): per row of the step, whether it relax-accepted its draft, and the token it had before
+__device__ int32_t g_rx_flag[kMaxRows];
+__device__ int32_t g_rx_tok[kMaxRows];
+__device__ float g_rx_lp[kMaxRows];
+__device__ float g_rx_val[kMaxRows];
 
 template <int RB>
 __global__ void __launch_bounds__(kThreads) k_sample(comm::DevChannel ch, const float* logits, int vocab0,
@@ -128,7 +133,14 @@ __global__ void __launch_bounds__(kThreads) k_sample(comm::DevChannel ch, const 
                                                      float lpmin, float relax_maxt, float relax_tgap, int norep,
                                                      float relax_b, float lpmin_b, int32_t* dsml_state,
                                                      bool dsml_guard, bool think_guard, float think_gap,
-                                                     float think_lpmin, float relax_delta) {
+                                                     float think_lpmin, float relax_delta, int relax_run) {
+  // fq: relax_run = k | g << 8. k (DSGB10_FQ_RELAX_RUN): a relax-accepted draft stands only when at least k drafts after
+  // it are accepted in the same step, else the step ends at its row with the row's own token. g (DSGB10_FQ_RELAX_COPY):
+  // no relaxed accept whose draft and the g - 1 drafts after it already occur in the NOREP history.
+  const int rx_k = relax_run & 0xff, rx_g = (relax_run >> 8) & 0xff;
+  // fq (DSGB10_FQ_RELAX_LOOSE_N=N): one-session rows within N tokens of their NOREP history's start (the answer's start
+  // with DSGB10_FQ_REP_KEEP=1) relax without the gap cap (DSGB10_RELAX), only the probability floor (DSGB10_RELAX_P)
+  const int rx_loose = (relax_run >> 16) & 0x7fff;
   // fq (DSGB10_FQ_REP_KEEP=1, bit 30 of norep): a step behind the NOREP history's end (its run restarted, the queued
   // step discarded) keeps the history before it instead of starting it again from its own position
   const bool rep_keep = (norep >> 30) & 1;
@@ -399,6 +411,9 @@ __global__ void __launch_bounds__(kThreads) k_sample(comm::DevChannel ch, const 
         }
         tok = ui[pick], val = uv[pick], lp = uv[pick] * invT - logZ;
       }
+      const int tok0 = tok;  // fq: the row's own token, for DSGB10_FQ_RELAX_RUN
+      const float val0 = val, lp0 = lp;
+      bool rx = false;
       // c1fast + Wave 7A-2 (DSGB10_RELAX / DSGB10_RELAX_BATCH, lossy): row b + 1's draft becomes row b's
       // token when within the relax floor and passing the per-slot NOREP trigram + bigram-32 guard
       const bool is_batch = in->sbatch != 0;
@@ -413,7 +428,12 @@ __global__ void __launch_bounds__(kThreads) k_sample(comm::DevChannel ch, const 
         // fq (DSGB10_FQ_RELAX_DELTA=d): and the draft's probability at most d below the top token's (TensorRT-LLM's
         // relaxed acceptance): strict where the model is sure, loose where it is not
         const bool pass_delta = !(relax_delta > 0.f) || (expf(M * invT - logZ) - expf(D * invT - logZ) <= relax_delta);
-        if (D > -INFINITY && M - D <= eff_relax && pass_floor && pass_delta) {
+        float gap_cap = eff_relax;
+        if (rx_loose > 0 && !is_batch) {
+          const int u = min(max(in->slot[b], 0), kMaxUnits - 1);
+          if (g_rep_init[u] && in->pos[b] - g_rep_start[u] < rx_loose) gap_cap = INFINITY;
+        }
+        if (D > -INFINITY && M - D <= gap_cap && pass_floor && pass_delta) {
           const int d = in->tokens[b + 1];
           // Never relax-accept or override control/special tokens (BOS/EOS, <think>, </think>, ｜DSML｜, etc.),
           // and never relax once a session enters a DSML tool-call block (128825 = ｜DSML｜).
@@ -498,13 +518,28 @@ __global__ void __launch_bounds__(kThreads) k_sample(comm::DevChannel ch, const 
                   if (in->tokens[j] == prev && in->tokens[j + 1] == d) { rep = true; break; }
                 }
               }
+              // fq (DSGB10_FQ_RELAX_COPY=g): the draft and the g - 1 drafts after it, as the history already has them
+              const int nfol = min(rx_g, R - 1 - b);  // tokens[b + 1 .. b + nfol]
+              if (!rep && rx_g > 1 && hist_ok && nfol >= 3) {
+                const int win = min(norep, kRepRing - 2);
+                const int lo = max(rep_start, p_cur - win);
+                for (int p = lo; p + nfol - 1 <= hist_end && !rep; ++p) {
+                  int q = 0;
+                  for (; q < nfol; ++q) {
+                    const int i0 = (p + q) & (kRepRing - 1);
+                    if (g_rep_pos[u][i0] != p + q || g_rep_tok[u][i0] != in->tokens[b + 1 + q]) break;
+                  }
+                  if (q == nfol) rep = true;
+                }
+              }
             }
-            if (!rep) tok = d, val = D, lp = D * invT - logZ;
+            if (!rep) tok = d, val = D, lp = D * invT - logZ, rx = true;
           }
         }
       }
       o.row[b] = SampleRow{tok, lp, val, fl};
       fb[b] = tok;
+      if (rx_k > 0) g_rx_flag[b] = rx, g_rx_tok[b] = tok0, g_rx_lp[b] = lp0, g_rx_val[b] = val0;
       for (int i = 0; i < n_top; ++i) {
         o.top_id[b][i] = i < nu ? ui[i] : -1;
         o.top_lp[b][i] = i < nu ? uv[i] * invT - logZ : -INFINITY;
@@ -641,6 +676,21 @@ __global__ void __launch_bounds__(kThreads) k_sample(comm::DevChannel ch, const 
     if (spec == kSpecVerify) {
       n = 0;
       while (n < R - 1 && vfb[n] == in->tokens[n + 1]) ++n;
+      if (rx_k > 0) {  // fq (DSGB10_FQ_RELAX_RUN): relaxed rows with fewer than rx_k accepted drafts after them end the step
+        const volatile int32_t* vflag = g_rx_flag;
+        for (int r = n - 1; r >= 0; --r) {
+          if (!vflag[r]) continue;
+          if (n - 1 - r >= rx_k) break;  // the rows before it have more after them
+          const volatile int32_t* vtok = g_rx_tok;
+          const volatile float* vlp = g_rx_lp;
+          const volatile float* vval = g_rx_val;
+          const int t0 = vtok[r];
+          fb[r] = t0;
+          const uint32_t fl0 = *reinterpret_cast<const volatile uint32_t*>(&o.row[r].flags);
+          o.row[r] = SampleRow{t0, vlp[r], vval[r], fl0};
+          n = r;
+        }
+      }
     }
     if (norep > 0) {
       const int u = min(max(in->slot[0], 0), kMaxUnits - 1);
@@ -774,6 +824,16 @@ void sample(const comm::DevChannel& ch, const float* logits, int vocab0, const S
     return e && atof(e) > 0. ? (float)log(atof(e)) : lpmin;
   }();
   static const float relax_delta = getenv("DSGB10_FQ_RELAX_DELTA") ? (float)atof(getenv("DSGB10_FQ_RELAX_DELTA")) : 0.f;
+  static const int relax_run = [] {
+    const char* ek = getenv("DSGB10_FQ_RELAX_RUN");
+    const char* eg = getenv("DSGB10_FQ_RELAX_COPY");
+    auto clip = [](const char* e) { const int v = e ? atoi(e) : 0; return v < 0 ? 0 : v > 255 ? 255 : v; };
+    const int k = clip(ek), g = clip(eg);
+    const char* el = getenv("DSGB10_FQ_RELAX_LOOSE_N");
+    const int l = el ? (atoi(el) < 0 ? 0 : atoi(el) > 32767 ? 32767 : atoi(el)) : 0;
+    if (k || g || l) fprintf(stderr, "sample: DSGB10_FQ_RELAX_RUN=%d DSGB10_FQ_RELAX_COPY=%d DSGB10_FQ_RELAX_LOOSE_N=%d\n", k, g, l);
+    return k | g << 8 | l << 16;
+  }();
   static const float relax_b = [] {
     const char* e = getenv("DSGB10_RELAX_BATCH");
     if (!e || atoi(e) <= 0) return 0.f;
@@ -787,15 +847,15 @@ void sample(const comm::DevChannel& ch, const float* logits, int vocab0, const S
   if (max_rows == kLowRows)
     attn::launch(k_sample<kLowRows>, dim3(kLowRows), dim3(kThreads), 0, s, true, ch, logits, vocab0, in, ctl, outs, fb,
                  counter, ss, relax, lpmin, relax_maxt, relax_tgap, norep, relax_b, lpmin_b, dstate, dsml_exact,
-                 think_guard, think_gap, think_lpmin, relax_delta);
+                 think_guard, think_gap, think_lpmin, relax_delta, relax_run);
   else if (max_rows == kDecodeRows)
     attn::launch(k_sample<kDecodeRows>, dim3(kDecodeRows), dim3(kThreads), 0, s, true, ch, logits, vocab0, in, ctl, outs,
                  fb, counter, ss, relax, lpmin, relax_maxt, relax_tgap, norep, relax_b, lpmin_b, dstate, dsml_exact,
-                 think_guard, think_gap, think_lpmin, relax_delta);
+                 think_guard, think_gap, think_lpmin, relax_delta, relax_run);
   else if (max_rows == kMaxRows)
     attn::launch(k_sample<kMaxRows>, dim3(sample_grid<kMaxRows>()), dim3(kThreads), 0, s, true, ch, logits, vocab0, in, ctl,
                  outs, fb, counter, ss, relax, lpmin, relax_maxt, relax_tgap, norep, relax_b, lpmin_b, dstate, dsml_exact,
-                 think_guard, think_gap, think_lpmin, relax_delta);
+                 think_guard, think_gap, think_lpmin, relax_delta, relax_run);
   else
     die("sample: max_rows %d (%d, %d or %d)", max_rows, kLowRows, kDecodeRows, kMaxRows);
 }

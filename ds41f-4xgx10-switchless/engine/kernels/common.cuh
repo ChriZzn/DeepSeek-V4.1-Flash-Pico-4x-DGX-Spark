@@ -372,6 +372,13 @@ __device__ __forceinline__ void router_row(const float* logits, const float* bia
     if (lane == k) id_out = ids[k], w_out = picked[k] / sum * route_scale;
 }
 
+// fq (DSGB10_FQ_OEA_ADAPT=K,T): whether lane `lane` of a row's router_row picks joins the batch's core: its top k
+// always, ranks k .. K - 1 when their weight is at least T of the row's top pick's. All lanes of the warp call it.
+__device__ __forceinline__ bool fq_core_lane(int lane, int k, float w, int ak, float ath) {
+  const float w0 = __shfl_sync(0xffffffffu, w, 0);
+  return lane < k || (lane < ak && w >= ath * w0);
+}
+
 // night T3 (EXPERIMENT, lossy, off unless DSGB10_OEA is set): batch-aware expert re-routing (OEA-style). The row's
 // top-k0 picks stay; each of its other 6 - k0 picks prefers an expert the batch's core already loads (cmask: every
 // row's top-k0), taken in the row's own rank order among its top-kp by the biased key; slots not filled that way

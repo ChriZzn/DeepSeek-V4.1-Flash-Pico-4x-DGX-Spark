@@ -136,12 +136,12 @@ case "$PROFILE" in
     # (FAST-QUALITY.md). Later values of a variable win over max-speed's above.
     #   relax  accept a draft only when its logit is at most 2 below the top token's: max-speed's rule (any draft
     #          with 0.5% probability) steers long answers into the drafter's repetitive style and loops
-    #   prune  kept experts keep their own routing weights (no renormalisation), and every row's top 2 experts
-    #          are in the batch's loaded set (OEA mode 2): about half the output shift of max-speed's pruning,
-    #          and fewer failed thinking tasks on the runaway probe (2.0% against 4.7%; 0.6% without pruning)
+    #   prune  kept experts keep their own routing weights (no renormalisation), and a row's second expert joins
+    #          the batch's loaded set when its weight is at least half the first's (FQ_OEA_ADAPT): about half the
+    #          output shift of max-speed's pruning, and fewer failed thinking tasks on the runaway probe
     if [ "$PROFILE" = fast-quality ]; then
       if ms_keep relax; then ARGS+=("--setenv" "DSGB10_RELAX=2.0"); fi
-      if ms_keep prune; then ARGS+=("--setenv" "DSGB10_FQ_RENORM=0" "--setenv" "DSGB10_OEA=2,24,9"); fi
+      if ms_keep prune; then ARGS+=("--setenv" "DSGB10_FQ_RENORM=0" "--setenv" "DSGB10_FQ_OEA_ADAPT=2,0.5"); fi
     fi
     ;;
   lossless)

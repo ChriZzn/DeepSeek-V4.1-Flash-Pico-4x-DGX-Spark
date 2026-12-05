@@ -79,6 +79,8 @@ struct Params {
   int fq_row0_k0 = 0;         // fq: DSGB10_FQ_ROW0_K0 (norm_router.cu fq_row_k0)
   bool fq_sess_row0 = false;  // fq: DSGB10_FQ_SESS_ROW0=1: every session's first row, not only the call's, is spared
                               // the singleton prune
+  int fq_adapt_k = 0;         // fq: DSGB10_FQ_OEA_ADAPT=K,T (common.cuh fq_core_lane)
+  float fq_adapt_th = 2.f;
   int fq_think_k0 = 0;        // fq: DSGB10_FQ_THINK_K0 (norm_router.cu fq_row_k0): <think> rows re-routed past their top K
 };
 
@@ -151,7 +153,8 @@ __device__ void build_union(Union<RB>& U, const Params& a, int M) {
       int id;
       float w;
       router_row(a.logits + (size_t)r * a.E, a.bias, a.E, a.route_scale, id, w);
-      if ((tid & 31) < fq_k0_of(a, r, a.fq_think_k0 > 0 && fq_row_think(a, r))) atomicOr(&U.cmask[id >> 5], 1u << (id & 31));
+      if (fq_core_lane(tid & 31, fq_k0_of(a, r, a.fq_think_k0 > 0 && fq_row_think(a, r)), w, a.fq_adapt_k, a.fq_adapt_th))
+        atomicOr(&U.cmask[id >> 5], 1u << (id & 31));
     }
     __syncthreads();
   }
@@ -2278,6 +2281,14 @@ void moe_routed(const uint8_t* xq, const uint8_t* xs, int M, const float* logits
   static const bool fq_sr0 = getenv("DSGB10_FQ_SESS_ROW0") && atoi(getenv("DSGB10_FQ_SESS_ROW0"));
   static const int fq_k0t = getenv("DSGB10_FQ_THINK_K0") ? std::min(std::max(atoi(getenv("DSGB10_FQ_THINK_K0")), 0), kTopK - 1) : 0;
   p.fq_alpha = fq_alpha, p.fq_row0_k0 = fq_k0r, p.fq_sess_row0 = fq_sr0, p.fq_think_k0 = fq_k0t;
+  static const std::pair<int, float> fq_adapt = [] {
+    int k = 0;
+    float t = 2.f;
+    if (const char* e = getenv("DSGB10_FQ_OEA_ADAPT")) sscanf(e, "%d,%f", &k, &t);
+    if (k > 0) fprintf(stderr, "moe: DSGB10_FQ_OEA_ADAPT: ranks up to %d join the core at %g of the top weight\n", k, t);
+    return std::make_pair(k < 0 ? 0 : k > kTopK ? kTopK : k, t);
+  }();
+  p.fq_adapt_k = fq_adapt.first, p.fq_adapt_th = fq_adapt.second;
   if (g_fq_exact_moe) {  // fq: a layer routed exactly (DSGB10_FQ_EXACT_LAYERS, model.cu)
     p.oea_k0 = 0, p.oea_min = 1 << 30;
     p.prune_tau = 0.f, p.prune_mink = kTopK, p.sing_tau = 0.f, p.sing_mink = kTopK;
