@@ -200,9 +200,13 @@ __global__ void __launch_bounds__(128) k_oea_pass2(const float* __restrict__ log
                                                    const int* rows, float prune_tau, int prune_min_k, int core_only,
                                                    const int32_t* tok, const int32_t* pos, const int32_t* slot,
                                                    const int32_t* state, int max_units, bool dsml_guard,
-                                                   bool think_guard, float alpha, int k0r, int k0t) {
+                                                   bool think_guard, float alpha, int k0r, int k0t, bool race) {
   __shared__ uint32_t cmask[16];
   const int tid = threadIdx.x, lane = tid & 31;
+  // fq: pass 1's core is visible only after griddepcontrol.wait (this kernel is a programmatic dependent launch); it
+  // was read without, so a step could see part of the core or none, and its rows kept little more than their top 2
+  // (core_only pruning) at random. DSGB10_FQ_OEA_RACE=1: the old read (A/B only).
+  if (!race) pdl_wait();
   if (tid < 16) cmask[tid] = g_oea_cmask[tid];
   __syncthreads();
   pdl_launch_dependents();
@@ -299,6 +303,7 @@ void router_topk_oea(const float* logits, const float* bias, int M, int E, int* 
   }();
   static const float alpha = getenv("DSGB10_FQ_RENORM") ? (float)atof(getenv("DSGB10_FQ_RENORM")) : 1.f;  // fq
   static const int k0r = getenv("DSGB10_FQ_ROW0_K0") ? std::min(std::max(atoi(getenv("DSGB10_FQ_ROW0_K0")), 0), kTopK - 1) : 0;
+  static const bool race = getenv("DSGB10_FQ_OEA_RACE") && atoi(getenv("DSGB10_FQ_OEA_RACE"));
   static const int k0t = getenv("DSGB10_FQ_THINK_K0") ? std::min(std::max(atoi(getenv("DSGB10_FQ_THINK_K0")), 0), kTopK - 1) : 0;
   const bool use_think = think_exact && (think_wide_maxr == 0 || M <= think_wide_maxr);
   const int32_t* st_ptr = (dsml_exact || use_think) ? state : nullptr;
@@ -309,7 +314,7 @@ void router_topk_oea(const float* logits, const float* bias, int M, int E, int* 
                                       slot, st_ptr, max_units, dsml_exact, use_think);
     launch_pdl(k_oea_pass2, grid, dim3(128), 0, st, true, logits, bias, E, M, idx, wts, route_scale, k0, kp,
                sess, rows, wp.tau, wp.min_k, wp.core_only, tok, pos, slot, st_ptr, max_units, dsml_exact, use_think,
-               alpha, k0r, use_think ? k0t : 0);
+               alpha, k0r, use_think ? k0t : 0, race);
     CUDA_CHECK(cudaGetLastError());
   } else {
     launch_pdl(k_router_topk_oea, dim3(1), dim3(1024), 0, st, true, logits, bias, E, M, idx, wts, route_scale, k0, kp,

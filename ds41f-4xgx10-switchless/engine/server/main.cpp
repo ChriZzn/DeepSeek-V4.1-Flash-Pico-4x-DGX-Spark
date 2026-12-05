@@ -1004,6 +1004,7 @@ int main(int argc, char** argv) {
     struct Sess {
       int ctx = 0, slot = 0;
       int off = 0;  // fq: "C@O": the session's context is golden positions [O, C), at positions 0.. (one conversation)
+      bool has_off = false;
       bool ced = false;
       int32_t first = 0;
       uint64_t hash = 1469598103934665603ull;  // as decode mode's chosen_hash over its decode
@@ -1018,7 +1019,7 @@ int main(int argc, char** argv) {
       Sess s;
       s.ctx = std::atoi(q);
       while (*q && *q != ',') {
-        if (*q == '@') s.off = std::atoi(q + 1);
+        if (*q == '@') s.off = std::atoi(q + 1), s.has_off = true;
         s.ced |= *q++ == 'c';
       }
       if (s.off < 0 || s.off >= s.ctx) die("batch: context start %d of context %d", s.off, s.ctx);
@@ -1035,7 +1036,7 @@ int main(int argc, char** argv) {
     for (size_t k = 0; k < ss.size(); ++k) {  // each session's prompt in its slot
       Sess& s = ss[k];
       s.slot = a.slots - 1 - (int)k;
-      if (s.ctx - s.off < (s.off ? 16 : 128) || s.ctx + per >= L) die("batch: context %d and %d positions, %d golden tokens", s.ctx, per, L);
+      if (s.ctx - s.off < (s.has_off ? 16 : 128) || s.ctx + per >= L) die("batch: context %d and %d positions, %d golden tokens", s.ctx, per, L);
       Cmd c{};
       c.op = kCmdState;
       c.slot = s.slot;
