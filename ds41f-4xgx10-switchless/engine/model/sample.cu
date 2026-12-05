@@ -129,6 +129,10 @@ __global__ void __launch_bounds__(kThreads) k_sample(comm::DevChannel ch, const 
                                                      float relax_b, float lpmin_b, int32_t* dsml_state,
                                                      bool dsml_guard, bool think_guard, float think_gap,
                                                      float think_lpmin) {
+  // fq (DSGB10_FQ_REP_KEEP=1, bit 30 of norep): a step behind the NOREP history's end (its run restarted, the queued
+  // step discarded) keeps the history before it instead of starting it again from its own position
+  const bool rep_keep = (norep >> 30) & 1;
+  norep &= (1 << 30) - 1;
   __shared__ float sv[32];
   __shared__ int si[32];
   __shared__ int hist[257];
@@ -457,7 +461,11 @@ __global__ void __launch_bounds__(kThreads) k_sample(comm::DevChannel ch, const 
               const int p_sess0 = in->pos[r0];
               const int rep_end = g_rep_init[u] ? g_rep_end[u] : -1;
               const int rep_start = g_rep_start[u];
-              const bool hist_ok = p_sess0 == rep_end && g_rep_tok[u][p_sess0 & (kRepRing - 1)] == in->tokens[r0];
+              const bool hist_ok = rep_keep ? (rep_end >= 0 && p_sess0 <= rep_end && p_sess0 >= rep_start &&
+                                               g_rep_pos[u][p_sess0 & (kRepRing - 1)] == p_sess0 &&
+                                               g_rep_tok[u][p_sess0 & (kRepRing - 1)] == in->tokens[r0])
+                                            : (p_sess0 == rep_end && g_rep_tok[u][p_sess0 & (kRepRing - 1)] == in->tokens[r0]);
+              const int hist_end = rep_keep ? min(rep_end, p_sess0) : rep_end;  // fq: not the discarded tail
               int prev2 = -1;
               if (b > r0) {
                 prev2 = in->tokens[b - 1];
@@ -470,7 +478,7 @@ __global__ void __launch_bounds__(kThreads) k_sample(comm::DevChannel ch, const 
                 const int win = min(norep, kRepRing - 2);
                 const int lo = max(rep_start + 2, p_cur - win);
                 const int lo_bi = max(rep_start + 1, p_cur - 32);
-                for (int p = lo; p <= rep_end; ++p) {
+                for (int p = lo; p <= hist_end; ++p) {
                   const int i0 = p & (kRepRing - 1);
                   if (g_rep_pos[u][i0] == p && g_rep_tok[u][i0] == d) {
                     const int i1 = (p - 1) & (kRepRing - 1);
@@ -569,7 +577,9 @@ __global__ void __launch_bounds__(kThreads) k_sample(comm::DevChannel ch, const 
           const int p0 = v[k].pos0;
           const int r0 = v[k].row0;
           const int nk = v[k].rows - 1;
-          if (!g_rep_init[u] || p0 != g_rep_end[u] || g_rep_tok[u][p0 & (kRepRing - 1)] != in->tokens[r0]) {
+          const bool kept = rep_keep && g_rep_init[u] && p0 <= g_rep_end[u] && p0 >= g_rep_start[u] &&
+                            g_rep_pos[u][p0 & (kRepRing - 1)] == p0 && g_rep_tok[u][p0 & (kRepRing - 1)] == in->tokens[r0];
+          if (!kept && (!g_rep_init[u] || p0 != g_rep_end[u] || g_rep_tok[u][p0 & (kRepRing - 1)] != in->tokens[r0])) {
             g_rep_start[u] = p0;
             g_rep_tok[u][p0 & (kRepRing - 1)] = in->tokens[r0];
             g_rep_pos[u][p0 & (kRepRing - 1)] = p0;
@@ -632,7 +642,9 @@ __global__ void __launch_bounds__(kThreads) k_sample(comm::DevChannel ch, const 
     if (norep > 0) {
       const int u = min(max(in->slot[0], 0), kMaxUnits - 1);
       const int p0 = in->pos[0];
-      if (!g_rep_init[u] || p0 != g_rep_end[u] || g_rep_tok[u][p0 & (kRepRing - 1)] != in->tokens[0]) {
+      const bool kept = rep_keep && g_rep_init[u] && p0 <= g_rep_end[u] && p0 >= g_rep_start[u] &&
+                        g_rep_pos[u][p0 & (kRepRing - 1)] == p0 && g_rep_tok[u][p0 & (kRepRing - 1)] == in->tokens[0];
+      if (!kept && (!g_rep_init[u] || p0 != g_rep_end[u] || g_rep_tok[u][p0 & (kRepRing - 1)] != in->tokens[0])) {
         g_rep_start[u] = p0;
         g_rep_tok[u][p0 & (kRepRing - 1)] = in->tokens[0];
         g_rep_pos[u][p0 & (kRepRing - 1)] = p0;
@@ -743,13 +755,15 @@ void sample(const comm::DevChannel& ch, const float* logits, int vocab0, const S
   }();
   static const int norep = [] {
     const char* e = getenv("DSGB10_RELAX_NOREP");
-    return e && atoi(e) > 0 ? atoi(e) : 0;
+    const int v = e && atoi(e) > 0 ? (atoi(e) < (1 << 30) ? atoi(e) : (1 << 30) - 1) : 0;
+    const char* k = getenv("DSGB10_FQ_REP_KEEP");  // fq: bit 30, k_sample's rep_keep
+    return v > 0 && k && atoi(k) ? v | (1 << 30) : v;
   }();
   static const float relax = [] {
     const char* e = getenv("DSGB10_RELAX");
     float v = e ? (float)atof(e) : 0.f;
     if (!(v > 0.f) && lpmin > -INFINITY) v = INFINITY;
-    if (v > 0.f) fprintf(stderr, "sample: DSGB10_RELAX=%g DSGB10_RELAX_P lp>=%g maxT=%g tgap=%g norep=%d: one-session drafts accepted near the max (lossy)\n", v, lpmin, relax_maxt, relax_tgap, norep);
+    if (v > 0.f) fprintf(stderr, "sample: DSGB10_RELAX=%g DSGB10_RELAX_P lp>=%g maxT=%g tgap=%g norep=%d: one-session drafts accepted near the max (lossy)\n", v, lpmin, relax_maxt, relax_tgap, norep & ((1 << 30) - 1));
     return v;
   }();
   static const float lpmin_b = [] {
@@ -762,7 +776,7 @@ void sample(const comm::DevChannel& ch, const float* logits, int vocab0, const S
     const char* eg = getenv("DSGB10_RELAX_BATCH_GAP");
     float v = (eg && atof(eg) > 0.) ? (float)atof(eg) : relax;
     if (!(v > 0.f) && lpmin_b > -INFINITY) v = INFINITY;
-    if (v > 0.f) fprintf(stderr, "sample: DSGB10_RELAX_BATCH=1 gap=%g lp>=%g maxT=%g tgap=%g norep=%d: batch drafts accepted near the max (lossy, per-slot norep)\n", v, lpmin_b, relax_maxt, relax_tgap, norep);
+    if (v > 0.f) fprintf(stderr, "sample: DSGB10_RELAX_BATCH=1 gap=%g lp>=%g maxT=%g tgap=%g norep=%d: batch drafts accepted near the max (lossy, per-slot norep)\n", v, lpmin_b, relax_maxt, relax_tgap, norep & ((1 << 30) - 1));
     return v;
   }();
   if (kBytes<kMaxRows> > ch.cap) die("sample: %u bytes exceed the channel's %u", kBytes<kMaxRows>, ch.cap);
