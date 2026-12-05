@@ -139,9 +139,13 @@ case "$PROFILE" in
     #   prune  kept experts keep their own routing weights (no renormalisation), and a row's second expert joins
     #          the batch's loaded set when its weight is at least half the first's (FQ_OEA_ADAPT): about half the
     #          output shift of max-speed's pruning, and fewer failed thinking tasks on the runaway probe
+    #   gate   one-session drafts are gated by the lossless profile's confidence MLP: max-speed's was trained for its
+    #          loose acceptance and verifies too many drafts once acceptance is near-exact (a gate never picks a token)
     if [ "$PROFILE" = fast-quality ]; then
       if ms_keep relax; then ARGS+=("--setenv" "DSGB10_RELAX=2.0"); fi
       if ms_keep prune; then ARGS+=("--setenv" "DSGB10_FQ_RENORM=0" "--setenv" "DSGB10_FQ_OEA_ADAPT=2,0.5"); fi
+      test -f "$CF_MLP_LOSSLESS_FILE" || { echo "ERROR: Missing $CF_MLP_LOSSLESS_FILE"; exit 1; }
+      ARGS+=("--setenv" "DSGB10_CF_MLP=$CF_MLP_LOSSLESS_FILE")
     fi
     ;;
   lossless)
