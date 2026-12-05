@@ -5,6 +5,10 @@ Work on 2026-12-05 on the four-box ring (dgx01–dgx04), following up `~/Desktop
 - **Code:** branch `fast-quality` of the local repo, commits `449ede6` and later, on top of `main`, not pushed.
 - **On dgx01:** the same changes are applied as an uncommitted diff in `~/DeepSeek-V4.1-Flash-Pico-4x-DGX-Spark`, and the engine has been rebuilt from them.
 - **To run it:** `~/ds4/ds4 restart fast-quality`, or `PROFILE=fast-quality` in `.env`.
+- **Service state at the end of this work:** the running profile and the configured one differ.
+  - Running: `fast-quality`, started with `~/ds4/ds4 start fast-quality` at 21:19; smoke test passed.
+  - Configured: `.env` still says `PROFILE=lossless`, so `~/ds4/ds4 restart` without a profile returns to lossless.
+  - To revert now: `~/ds4/ds4 restart lossless`. Lossless on the final binary was checked bit-exact: KL 0 and 100% token match against its reference.
 
 ## Result
 
@@ -15,7 +19,7 @@ Work on 2026-12-05 on the four-box ring (dgx01–dgx04), following up `~/Desktop
 | `DSGB10_RELAX` (relaxed draft acceptance, one user, T = 0) | any draft with 0.5% probability | draft logit at most 2 below the top token's |
 | `DSGB10_FQ_RENORM` (kept routing weights after pruning) | renormalised to sum to the full top-6 | **0**: kept experts keep their own weights |
 | `DSGB10_FQ_OEA_ADAPT` (experts that join a batch step's shared core) | each row's top 1 | each row's top 1, plus its second when that weighs at least half as much (`2,0.5`) |
-| `DSGB10_CF_MLP` (the model that decides how many drafts a one-user step verifies) | `cfmlp_wave3.bin`, trained for max-speed's loose acceptance | `cfmlp_cml.bin`, the lossless profile's; a gate never picks a token |
+| `DSGB10_CF_MLP` (the model that decides how many drafts a one-user step verifies) | `cfmlp_wave3.bin`, trained for max-speed's loose acceptance | `cfmlp_cml.bin`, the lossless profile's |
 
 The fixes in the engine apply to every profile, max-speed included: the guard fix and exact JSON routing (section 1), and the wide-router race (section 3).
 
@@ -35,10 +39,12 @@ Same build, same benchmark (`tools/bench/bench.py`), T=0 unless marked. Each fig
 
 How the T=1 and thinking rows were measured:
 
-- **T=1** is the server's default when a client sends no temperature, which is what ANALYSIS.md found the production client does. T=1 never uses relaxed acceptance. Each run's figure is the median of 8 requests. The lossless gate model is why fast-quality is faster than max-speed here.
+- **T=1** is the server's default when a client sends no temperature, which is what ANALYSIS.md found the production client does. T=1 never uses relaxed acceptance. Each run's figure is the median of 8 requests.
+  - The lossless gate model is why fast-quality is faster than max-speed here.
+  - The comparison is against max-speed as shipped. Max-speed with the same gate model was not measured, and would probably gain at T=1 too.
 - **Thinking:** the median, across hard thinking tasks, of each task's own tok/s, with 8 tasks running at once.
 
-**Where the speed is not fully kept: one user at T=0 (chat 89%, code 95%).** That cost comes from capping relaxed acceptance. The cap is exactly what stops long answers from looping, and every looser rule tried brought the loops back (section 4). That includes two structural rules built for this work: requiring a payoff, and staying loose only for an answer's start.
+**Where the speed is not fully kept: one user at T=0 (chat 89%, code 95%), and 16 users (96%; 95% in the two runs with the final gate model, 649 and 631 tok/s).** The one-user cost comes from capping relaxed acceptance. The cap is exactly what stops long answers from looping, and every looser rule tried brought the loops back (section 4). That includes two structural rules built for this work: requiring a payoff, and staying loose only for an answer's start.
 
 The gate model won most of the gap back (section 6): fast-quality's one-user chat went from 101–106 to 120–126 tok/s. Other levers that add no deviations were measured as well; none helps:
 
@@ -62,8 +68,17 @@ Columns:
 | Long answers, held-out set (8 × 3,000 tokens, never used for tuning): looped texts / worst | 0 / 0.6% | — | 2 / 37.0% (plus one at 7.6%) | **0 / 2.7%** |
 | Perplexity of its own long answers (tuning set; held-out set) | 1.104; 1.103 | — | 1.537; 1.446 | 1.290; 1.236 |
 | Output shift from pruning, teacher-forced, KL against unpruned (16 users; 8; 4; 1 user) | 0 | 0.242 at 16 users, and runs differed by 0.119 between repeats | 0.244; 0.287; 0.203; 0.054 | **0.118; 0.147; 0.119; 0.026** |
+| Long-context recall at 64K and 128K (`full_bench` RULER) | 13 of 14 | 13 of 14 | — | **14 of 14** |
+| JSON and tool calls, single requests, 1K and 64K context, thinking off and on (`full_bench` structured) | 39 of 40 | 39 of 40 | — | 38 of 40 |
 
 The thinking probe has 256 hard tasks a run (exact base64 decoding at low effort), 8 at once. A runaway is a task that thinks until the 8,000-token limit and never answers. It is a deliberately hard synthetic task: its rates are not production rates (ANALYSIS.md).
+
+The two misses among fast-quality's 40 single requests:
+
+- **An arithmetic slip:** the order total was given as 111.73 instead of 111.23. Lossless also misses one item in that group; which item was not recorded.
+- **Thinking past the 2,048-token limit:** a thinking-mode JSON request with nothing to fill the fields from. Without the limit it finishes after 2,446 reasoning tokens with valid JSON, dithering on the way (27% repeated 8-grams). Lossless needs 194 tokens on the same prompt and max-speed 149.
+
+That is one deterministic prompt, but it points the same way as the thinking probe's 2.0% against lossless's 0.8%. Pruning still lengthens some thinking.
 
 ## What was wrong, and what changed
 
@@ -140,6 +155,8 @@ Tuning set, 7 long answers, one user:
 | logit gap ≤ 1 | 138.0 | 1.193 | 0.30 / 1.9% | 0 |
 | **logit gap ≤ 2 (fast-quality)** | **147–149** | 1.25–1.30 | **0.16–0.32 / ≤ 1.5%** | **0** (5 runs) |
 | logit gap ≤ 2.5 | 156.2 | 1.352 | 2.99 / 18.7% | 1 (the code) |
+| logit gap ≤ 2.5 with the copy guard (`FQ_RELAX_COPY=4`) | 152.1 | 1.318 | 0.11 / 0.71% | 0 (held-out: worst 4.5%) |
+| logit gap ≤ 3 with the copy guard | 160.1 | 1.357 | 0.90 / 5.9% | 0 (one text at 5.9% stopped early; held-out worst 3.1%) |
 | max-speed's rule for an answer's first 512 tokens, then gap ≤ 2 (`FQ_RELAX_LOOSE_N=512`) | 180.0 | 1.306 | 9.79 / 44.7% | 2 (and 2 of 8 held-out, plus one at 6.2%) |
 
 Two structural rules were built to break this trade-off:
@@ -150,6 +167,8 @@ Two structural rules were built to break this trade-off:
   - **The later text gets fast and repetitive on its own:** after the early drift, the model and the drafter agree more.
 
 So at T=0 there is no relaxed-acceptance speed without its damage. Gap ≤ 2 is the loosest rule that stayed clean, on the held-out set as well.
+
+The copy guard (`FQ_RELAX_COPY=4`) refuses a relaxed draft whose drafted continuation repeats recent output, and it does fix gap 2.5's code loop. But the gain over gap 2 is about 4% of one-user chat, and one held-out text reached 4.5%, so it is not in the profile.
 
 ### 5. Pruning error: renormalisation and the batch core
 
@@ -205,12 +224,13 @@ Max-speed ships `cfmlp_wave3.bin`, trained for its loose relaxed acceptance. Onc
 | `cfmlp_wave3.bin` (max-speed's) | 100–108 / 219–234 | 88–95 |
 | `cfmlp_wave3.bin`, threshold 0.15 | 102–111 / 231 | — |
 | **`cfmlp_cml.bin` (lossless profile's), threshold 0.05** | **120–126 / 223–236** | **103–109** |
-| `cfmlp_cml.bin`, threshold 0.10 / 0.20 | 120–125 / 117–119 | — |
+| `cfmlp_cml.bin`, threshold 0.10 | 120–125 / 232–238 | — |
+| `cfmlp_cml.bin`, threshold 0.20 | 117–119 / 229–231 | — |
 | `cfmlp_cml.bin`, cost-model gate at T=0 as well | 119–121 / 220–223 | — |
 | `cfmlp_wave12.bin` (upstream Wave 12) | 118–123 / 224–232 | — |
 | upstream's ratio gate (`--spec-gate ratio`, its row costs, `DRAFT_DYN=2`) with either MLP | 116–119 / 220–243 | — |
 
-The gate never picks a token: verification is exact, and relaxed acceptance is still capped at a logit gap of 2. The long-answer sets stayed clean with the new gate (worst repeated 8-grams 1.1% and 2.7%), and JSON and tool calls under load stayed at 0 of 960.
+The acceptance rule is unchanged: verification is exact, and relaxed acceptance is still capped at a logit gap of 2. The text can still change at T=0, because the verified drafts decide where a draft within the cap is taken. Tuning-set perplexity moved from 1.264 to 1.290. The long-answer sets stayed clean with the new gate (worst repeated 8-grams 1.1% and 2.7%), and JSON and tool calls under load stayed at 0 of 960.
 
 Upstream's Wave 12 (`bonellisystems`, after this work started) moved its own max-speed the same way: no relaxed acceptance, no expert pruning, `OEA=2,24,9`, and a new gate. Its engine changes were not merged here. Only its gate model and ratio gate were tried, in the table above.
 
