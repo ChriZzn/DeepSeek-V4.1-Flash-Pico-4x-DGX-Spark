@@ -202,7 +202,7 @@ Max-speed ships `cfmlp_wave3.bin`, trained for its loose relaxed acceptance. Onc
 
 | fast-quality with | one user T=0 chat / code tok/s | T=1 chat |
 |---|---|---|
-| `cfmlp_wave3.bin` (max-speed's) | 101–108 / 219–234 | 88–95 |
+| `cfmlp_wave3.bin` (max-speed's) | 100–108 / 219–234 | 88–95 |
 | `cfmlp_wave3.bin`, threshold 0.15 | 102–111 / 231 | — |
 | **`cfmlp_cml.bin` (lossless profile's), threshold 0.05** | **120–126 / 223–236** | **103–109** |
 | `cfmlp_cml.bin`, threshold 0.10 / 0.20 | 120–125 / 117–119 | — |
