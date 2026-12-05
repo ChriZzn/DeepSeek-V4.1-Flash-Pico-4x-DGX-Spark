@@ -5,14 +5,13 @@ Work on 2026-12-05 on the four-box ring (dgx01–dgx04), following up `~/Desktop
 - **Code:** branch `fast-quality` of the local repo, commits `449ede6` and later, on top of `main`, not pushed.
 - **On dgx01:** the same changes are applied as an uncommitted diff in `~/DeepSeek-V4.1-Flash-Pico-4x-DGX-Spark`, and the engine has been rebuilt from them.
 - **To run it:** `~/ds4/ds4 restart fast-quality`, or `PROFILE=fast-quality` in `.env`.
-- **Service state at the end of this work:** the running profile and the configured one differ.
-  - Running: `fast-quality`, started with `~/ds4/ds4 start fast-quality` at 21:19; smoke test passed.
-  - Configured: `.env` still says `PROFILE=lossless`, so `~/ds4/ds4 restart` without a profile returns to lossless.
-  - To revert now: `~/ds4/ds4 restart lossless`. Lossless on the final binary was checked bit-exact: KL 0 and 100% token match against its reference.
+- **Service state at the end of this work:** `fast-quality` is both running (since 21:53, smoke test passed) and configured (`PROFILE=fast-quality` in dgx01's `.env`; the previous file is `.env.bak-before-fast-quality`).
+  - To go back to exact: `PROFILE=lossless` in `.env`, then `~/ds4/ds4 restart`. Or just `~/ds4/ds4 restart lossless` for now.
+  - Lossless on the final binary was checked bit-exact: KL 0 and 100% token match against its reference.
 
 ## Result
 
-`fast-quality` is the max-speed profile with four settings changed. Those settings are its only differences from max-speed (start.sh):
+`fast-quality` is the max-speed profile with five settings changed. Those settings are its only differences from max-speed (start.sh):
 
 | Variable | max-speed | fast-quality |
 |---|---|---|
@@ -20,6 +19,7 @@ Work on 2026-12-05 on the four-box ring (dgx01–dgx04), following up `~/Desktop
 | `DSGB10_FQ_RENORM` (kept routing weights after pruning) | renormalised to sum to the full top-6 | **0**: kept experts keep their own weights |
 | `DSGB10_FQ_OEA_ADAPT` (experts that join a batch step's shared core) | each row's top 1 | each row's top 1, plus its second when that weighs at least half as much (`2,0.5`) |
 | `DSGB10_CF_MLP` (the model that decides how many drafts a one-user step verifies) | `cfmlp_wave3.bin`, trained for max-speed's loose acceptance | `cfmlp_cml.bin`, the lossless profile's |
+| `DSGB10_THINK_EXACT`, `DSGB10_THINK_MINK` (`<think>` rows) | exact sampling only (`1`) | also exact routing in narrow steps, 1–2 users (`3`, `6`) |
 
 The fixes in the engine apply to every profile, max-speed included: the guard fix and exact JSON routing (section 1), and the wide-router race (section 3).
 
@@ -36,13 +36,15 @@ Same build, same benchmark (`tools/bench/bench.py`), T=0 unless marked. Each fig
 | 8 users | 288 | 505 | 495 | 98% |
 | 16 users | 391 | 676 | 647 | 96% |
 | Thinking, per stream, 8 at once | 31.7 | 51.6 | 52.6–53.0 | 100% |
+| Thinking, 1 user: wall time for 32 hard tasks (lower is better) | — | 309 s | 242–244 s | **1.27× faster** |
 
 How the T=1 and thinking rows were measured:
 
 - **T=1** is the server's default when a client sends no temperature, which is what ANALYSIS.md found the production client does. T=1 never uses relaxed acceptance. Each run's figure is the median of 8 requests.
   - The lossless gate model is why fast-quality is faster than max-speed here.
   - The comparison is against max-speed as shipped. Max-speed with the same gate model was not measured, and would probably gain at T=1 too.
-- **Thinking:** the median, across hard thinking tasks, of each task's own tok/s, with 8 tasks running at once.
+- **Thinking, 8 at once:** the median, across hard thinking tasks, of each task's own tok/s.
+- **Thinking, 1 user:** wall time for the whole set. Per token fast-quality is slower here (132 against 153 tok/s), because `<think>` rows route exactly. But it reaches the answers sooner, because pruned thinking deliberates longer (section 2).
 
 **Where the speed is not fully kept: one user at T=0 (chat 89%, code 95%), and 16 users (96%; 95% in the two runs with the final gate model, 649 and 631 tok/s).** The one-user cost comes from capping relaxed acceptance. The cap is exactly what stops long answers from looping, and every looser rule tried brought the loops back (section 4). That includes two structural rules built for this work: requiring a payoff, and staying loose only for an answer's start.
 
@@ -63,22 +65,20 @@ Columns:
 | Check | lossless | max-speed as shipped | max-speed, fixed build | fast-quality |
 |---|---|---|---|---|
 | Tool calls and JSON-mode answers, 16 clients, broken | — | 6 of 1,920 (and 1–4 per 960 in earlier runs) | **0 of 1,920** | **0 of 960**, twice (and 0 of 1,920 with `OEA=2`) |
-| Thinking probe, failed tasks (runaways + wrong answers), same 256 tasks | 1 + 1 of 256 (0.8%) | 2.6% runaways (ANALYSIS.md) | 12 + 0 of 256 (4.7%) | **12 + 3 of 768 (2.0%)** in three runs; p = 0.02 against the fixed build's max-speed, p = 0.16 against lossless |
+| Thinking probe, failed tasks (runaways + wrong answers), same 256 tasks | 1 + 1 of 256 (0.8%) | 2.6% runaways (ANALYSIS.md) | 12 + 0 of 256 (4.7%) | **15 + 4 of 1,024 (1.9%)** in four runs; p = 0.01 against the fixed build's max-speed, p = 0.18 against lossless |
 | Long answers, tuning set (7 × 3,000 tokens): looped texts / worst repeated 8-grams | 0 / 0.0% | same as the fixed build (the fixes don't touch one-user steps) | 3 / 18.7% | **0 / 1.1%** |
 | Long answers, held-out set (8 × 3,000 tokens, never used for tuning): looped texts / worst | 0 / 0.6% | — | 2 / 37.0% (plus one at 7.6%) | **0 / 2.7%** |
 | Perplexity of its own long answers (tuning set; held-out set) | 1.104; 1.103 | — | 1.537; 1.446 | 1.290; 1.236 |
 | Output shift from pruning, teacher-forced, KL against unpruned (16 users; 8; 4; 1 user) | 0 | 0.242 at 16 users, and runs differed by 0.119 between repeats | 0.244; 0.287; 0.203; 0.054 | **0.118; 0.147; 0.119; 0.026** |
 | Long-context recall at 64K and 128K (`full_bench` RULER) | 13 of 14 | 13 of 14 | — | **14 of 14** |
-| JSON and tool calls, single requests, 1K and 64K context, thinking off and on (`full_bench` structured) | 39 of 40 | 39 of 40 | — | 38 of 40 |
+| Thinking probe, 1 user (32 tasks): runaways / median reasoning tokens | — | — | 1 / 1,124 | **0 / 764** (twice) |
+| JSON and tool calls, single requests, 1K and 64K context, thinking off and on (`full_bench` structured) | 39 of 40 | 39 of 40 | — | **39 of 40** |
 
 The thinking probe has 256 hard tasks a run (exact base64 decoding at low effort), 8 at once. A runaway is a task that thinks until the 8,000-token limit and never answers. It is a deliberately hard synthetic task: its rates are not production rates (ANALYSIS.md).
 
-The two misses among fast-quality's 40 single requests:
+The one miss among fast-quality's 40 single requests is an arithmetic slip: the order total was given as 111.73 instead of 111.23. Lossless also misses one item in that group; which item was not recorded.
 
-- **An arithmetic slip:** the order total was given as 111.73 instead of 111.23. Lossless also misses one item in that group; which item was not recorded.
-- **Thinking past the 2,048-token limit:** a thinking-mode JSON request with nothing to fill the fields from. Without the limit it finishes after 2,446 reasoning tokens with valid JSON, dithering on the way (27% repeated 8-grams). Lossless needs 194 tokens on the same prompt and max-speed 149.
-
-That is one deterministic prompt, but it points the same way as the thinking probe's 2.0% against lossless's 0.8%. Pruning still lengthens some thinking.
+Before exact `<think>` routing on narrow steps, a second request missed. A thinking-mode JSON request with nothing to fill the fields from deliberated 2,446 tokens and passed the 2,048-token limit. Lossless needed 194 tokens on it and max-speed 149; with exact `<think>` routing on narrow steps it takes 116 (section 2).
 
 ## What was wrong, and what changed
 
@@ -118,14 +118,24 @@ Failed tasks on the probe, as runaways + wrong answers:
 | `FQ_THINK_K0=3` (`<think>` rows keep their own top 3) with `FQ_RENORM=0` | 4 + 1 of 256 | 45.1 |
 | the same with `OEA=2` as well | 2 + 1 of 256 | 44.2 |
 | `FQ_RENORM=0 OEA=2` (two runs) | 6 + 4 of 512 | 51.6–51.8 |
-| **fast-quality** (`FQ_RENORM=0 FQ_OEA_ADAPT=2,0.5`, three runs, the last with the lossless gate model) | **3 + 1, 5 + 2 and 4 + 0 of 256** | **52.6–53.0** |
+| **fast-quality** (`FQ_RENORM=0 FQ_OEA_ADAPT=2,0.5`, four runs; the last two with the lossless gate model, the last with exact narrow `<think>` routing) | **3 + 1, 5 + 2, 4 + 0 and 3 + 1 of 256** | **52.6–53.0** |
 
-Pooled over the five runs with `FQ_RENORM=0` and a larger core (`OEA=2` or the adaptive core), 25 of 1,280 tasks failed (2.0%):
+Pooled over the six runs with `FQ_RENORM=0` and a larger core (`OEA=2` or the adaptive core), 29 of 1,536 tasks failed (1.9%):
 
 - Against max-speed: fewer. Max-speed failed 4.7% on this build in one run, and 3.4% of runaways pooled over earlier builds (22 of 640). p ≈ 0.01 against the one run.
-- Against lossless's 0.8%: higher, but not significantly so with these samples (p ≈ 0.15).
+- Against lossless's 0.8%: higher, but not significantly so with these samples (p ≈ 0.16).
 
-Task 186, the most frequent wrong answer, is wrong in lossless too. Only exact routing inside `<think>` reached zero runaways, at lossless thinking speed (see trade-offs).
+Task 186, the most frequent wrong answer, is wrong in lossless too. Exact routing inside `<think>` on every step reached zero runaways, but at lossless thinking speed for several users (see trade-offs).
+
+**One user thinking alone is a different case.** A lone request runs narrow steps, where pruning is heaviest. There, pruned thinking deliberates much longer, and exact `<think>` routing is better on both counts:
+
+| One user, 32 hard tasks | Runaways | Median reasoning tokens | Per-token tok/s | Wall time |
+|---|---|---|---|---|
+| max-speed | 1 | 1,124 | 153 | 309 s |
+| fast-quality with pruned `<think>` rows | 2 | 1,882 | 172 | 509 s |
+| **fast-quality** (exact `<think>` routing on narrow steps, `THINK_EXACT=3 THINK_MINK=6`; two runs) | **0** | **764** | 130–133 | **242–244 s** |
+
+The 8-user probe is unchanged by this: wide steps keep pruning. It gave 3 + 1 of 256 failed at 52.7 tok/s per stream. Upstream's Wave 12 makes the same choice for narrow steps (`THINK_EXACT=3`).
 
 ### 3. Race in the wide router (fixed; commit `d34f742`)
 
@@ -279,7 +289,9 @@ Label directories behind the tables:
 
 | Profile | Labels |
 |---|---|
-| fast-quality, final (adaptive core, lossless gate model) | `fqg-final`, `fqg-sp2`, `fqg-ref3`, `fq-cml`, `g-cml-t05` |
+| fast-quality, final (with exact `<think>` routing on narrow steps) | `fqt-final`, `fqt-final-q` |
+| fast-quality, adaptive core and lossless gate model | `fqg-final`, `fqg-sp2`, `fqg-ref3`, `fq-cml`, `g-cml-t05`, `fqg-rq` |
+| one-user thinking and the long-thinking prompt | `th1-*`, `srv-*`, `ll-final2`, `ms-srv`, `fq-live` |
 | fast-quality, adaptive core with max-speed's gate model | `fq-ad-final`, `fqD`, `fqD-sp2` |
 | gate experiments | `g-*`, `fq-cml-dd5` |
 | fast-quality with `OEA=2` | `fq-final`, `fq-speed2`, `fq-sp3`, `fqC` |
