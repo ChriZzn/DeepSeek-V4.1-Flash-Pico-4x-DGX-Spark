@@ -518,6 +518,28 @@ struct Flight {
   uint32_t why_done = 0;
 };
 
+// fq: the exact-routing guards (Model::guard_seed) as of the flight's last token sent, the next run's first: DSML once
+// this turn sent ｜DSML｜; <think> by the last think marker in the tokens sent, else in the prompt's tail (the chat
+// template opens or closes it there); an exact session (response_format JSON) throughout. DSGB10_EXACT_JSON=0 leaves
+// JSON requests to the pruning (A/B only).
+int32_t guard_of(const Flight& f) {
+  static const bool exact_json = !getenv("DSGB10_EXACT_JSON") || atoi(getenv("DSGB10_EXACT_JSON")) != 0;
+  int32_t g = model::Model::kGuardSeeded;
+  for (const int32_t t : f.out)
+    if (t == 128825) {
+      g |= 1;
+      break;
+    }
+  int th = -1;  // 1: inside <think>, 0: not, -1: no marker yet
+  auto mark = [](int32_t t) { return t == 128821 ? 1 : (t == 128822 || t == 1) ? 0 : -1; };
+  for (auto it = f.out.rbegin(); th < 0 && it != f.out.rend(); ++it) th = mark(*it);
+  const size_t np = f.rq.prompt.size();
+  for (size_t i = 0; th < 0 && i < std::min<size_t>(np, 256); ++i) th = mark(f.rq.prompt[np - 1 - i]);
+  if (th == 1) g |= 2;
+  if (exact_json && (f.rq.h.flags & fe::kFlagExact)) g |= 4;
+  return g;
+}
+
 // b's drafts and steps added to a's (a request's decode slices)
 void add(DecodeEnd& a, const DecodeEnd& b) {
   a.vsteps += b.vsteps, a.verified += b.verified, a.accepted += b.accepted;
@@ -993,6 +1015,17 @@ class Server {
     const int nt = lp ? std::min<int>({(int)rq.h.n_top_logprobs, model::ops::kTopLogprobs, o.n_top}) : 0;
     const fe::TokensHeader t{rq.h.req_id, 1, (lp ? fe::kTokLogprobs : 0u) | (nt ? fe::kTokTop : 0u)};
     const uint32_t id = (uint32_t)o.row[row].token;
+    {  // fq (DSGB10_EMIT_LOG=FILE, measurement only): every token sent, as "req token row step_rows rows logit flags"
+      static FILE* const elog = [] {
+        const char* v = getenv("DSGB10_EMIT_LOG");
+        return v && *v ? std::fopen(v, "a") : (FILE*)nullptr;
+      }();
+      if (elog) {
+        std::fprintf(elog, "%llu %u %d %d %d %.4f %u\n", (unsigned long long)rq.h.req_id, id, row, o.step_rows, o.rows,
+                     o.row[row].value, o.row[row].flags);
+        std::fflush(elog);
+      }
+    }
     Frame f(fe::kTokens);
     f.add(&t).add(&id);
     if (lp) f.add(&o.row[row].logprob);
@@ -1964,6 +1997,7 @@ class Server {
     c.spec_gate = o_.spec_gate;
     std::copy(o_.spec_row_ms, o_.spec_row_ms + model::ops::kDrafts + 1, c.spec_row_ms);
     c.spec_tok = f.spec_tok, c.spec_ms = f.spec_ms;  // the drafts' rate goes on from the last run
+    c.guard = guard_of(f);
     const double t_dec = now_s();
     issue(c);
     std::vector<int32_t> samples;
@@ -2026,6 +2060,7 @@ class Server {
       std::copy(f.rq.stop.begin(), f.rq.stop.end(), x.stop);
       x.sp = f.sp;
       x.spec_tok = f.spec_tok, x.spec_ms = f.spec_ms;  // the drafts' rate goes on from the last run
+      x.guard = guard_of(f);
     }
     Cmd c{};
     c.op = drafts ? kCmdSpecBatch : kCmdBatch;

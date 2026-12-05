@@ -129,7 +129,8 @@ __device__ void build_union(Union<RB>& U, const Params& a, int M) {
             r0 = 0;
           }
           const int u = min(max(a.dsml_slot_in[r0], 0), a.dsml_max_units - 1);
-          if (a.dsml_guard) {
+          if (a.dsml_state[4 * a.dsml_max_units + u] == 1) row_exact_route = true;  // fq: an exact session
+          if (a.dsml_guard && !row_exact_route) {
             const int dp = a.dsml_state[u];
             if (dp >= 0 && dp == a.dsml_pos_in[r0] && a.dsml_state[a.dsml_max_units + u] == a.dsml_tokens[r0]) {
               row_exact_route = true;
@@ -174,6 +175,7 @@ __device__ void build_union(Union<RB>& U, const Params& a, int M) {
     for (int r = tid; r < M; r += blockDim.x) {
       bool row_dsml = false;
       bool row_think = false;
+      bool row_x = false;  // fq: an exact session's row (Model::guard_seed): no pruning
       if ((a.dsml_guard || a.think_guard) && a.dsml_tokens && a.dsml_pos_in && a.dsml_slot_in && a.dsml_state && a.dsml_max_units > 0) {
         const int live_end = a.oea_rows ? *a.oea_rows : (a.oea_row0 + M);
         const int gr = a.oea_row0 + r;
@@ -186,6 +188,7 @@ __device__ void build_union(Union<RB>& U, const Params& a, int M) {
             r0 = 0;
           }
           const int u = min(max(a.dsml_slot_in[r0], 0), a.dsml_max_units - 1);
+          row_x = a.dsml_state[4 * a.dsml_max_units + u] == 1;
           if (a.dsml_guard) {
             const int dp = a.dsml_state[u];
             if (dp >= 0 && dp == a.dsml_pos_in[r0] && a.dsml_state[a.dsml_max_units + u] == a.dsml_tokens[r0]) {
@@ -209,7 +212,7 @@ __device__ void build_union(Union<RB>& U, const Params& a, int M) {
           }
         }
       }
-      if ((row_think && a.think_mink >= kTopK) || (row_dsml && a.dsml_mink >= kTopK)) continue;
+      if (row_x || (row_think && a.think_mink >= kTopK) || (row_dsml && a.dsml_mink >= kTopK)) continue;
       float ws[kTopK];
       int eids[kTopK], ord[kTopK];
       float sum_all = 0.f;

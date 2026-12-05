@@ -43,6 +43,16 @@ __global__ void k_route_copy(const int* ridx, const ops::StepIn* in, int L, Rout
 // DSGB10_GATE_SEP=1: a kernel that does nothing, launched without PDL between the router gate's GEMV and
 // the MoE (model.cu ffn). At 2-4 rows the gate's 48 CTAs and moe_up's grid otherwise share the SMs while the gate
 // streams its rows; with the gate ended first a tool step is 0.28 / 0.62 / 0.78 ms shorter at 2 / 3 / 4 rows.
+// fq: guard_seed's write of one unit's guard state (model.h)
+__global__ void k_guard_seed(int32_t* st, int u, int pos0, int32_t tok0, int32_t g) {
+  if (threadIdx.x != 0) return;
+  st[u] = (g & 1) ? pos0 : -1;
+  st[kMaxUnits + u] = tok0;
+  st[2 * kMaxUnits + u] = (g & 2) ? pos0 : -1;
+  st[3 * kMaxUnits + u] = tok0;
+  st[4 * kMaxUnits + u] = (g & 4) ? 1 : 0;
+}
+
 __global__ void k_gate_sep(const float* gl, int* sink) {
   if (sink && gl[blockIdx.x * kExperts + threadIdx.x] > 3.0e38f) *sink = 1;
 }
@@ -333,8 +343,9 @@ Model::Impl::Impl(int r, const Options& op) : rank(r), opt(op) {
   ctl_h = halloc<uint64_t>(2);
   ctl_h[0] = ctl_h[1] = 0;
   samp_ctr = dalloc<uint32_t>(1);
-  dsml_state = dalloc<int32_t>(4 * kMaxUnits);
+  dsml_state = dalloc<int32_t>(5 * kMaxUnits);  // fq: [4U..5U) the exact-session flags (guard_seed), 0 = off
   CUDA_CHECK(cudaMemset(dsml_state, 0xff, (size_t)4 * kMaxUnits * sizeof(int32_t)));
+  CUDA_CHECK(cudaMemset(dsml_state + 4 * kMaxUnits, 0, (size_t)kMaxUnits * sizeof(int32_t)));
   for (auto& e : ev_beg) CUDA_CHECK(cudaEventCreate(&e));
   for (auto& e : ev_end) CUDA_CHECK(cudaEventCreate(&e));
   for (auto& e : ev_pf) CUDA_CHECK(cudaEventCreate(&e));
@@ -1786,6 +1797,13 @@ void Model::engram_late_rows(int R, const int32_t* tokens, const int32_t* pos, c
   d_->engram_late_rows(R, tokens, pos, slot);
 }
 const SampleOut& Model::wait(uint64_t n) { return d_->wait(n); }
+void Model::guard_seed(int slot, int pos0, int32_t tok0, int32_t guard) {
+  static const bool off = getenv("DSGB10_GUARD_SEED") && atoi(getenv("DSGB10_GUARD_SEED")) == 0;  // fq: A/B only
+  if (off || !(guard & kGuardSeeded) || !d_->dsml_state || slot < 0 || slot >= d_->nslots) return;
+  const int u = std::min(std::max(d_->unit_of[slot], 0), kMaxUnits - 1);
+  k_guard_seed<<<1, 32, 0, d_->st>>>(d_->dsml_state, u, pos0, tok0, guard);
+  CUDA_CHECK(cudaGetLastError());
+}
 void Model::set_ctl(uint64_t v, uint64_t hi) {
   __atomic_store_n(d_->ctl_h + 1, hi, __ATOMIC_RELEASE);
   __atomic_store_n(d_->ctl_h, v, __ATOMIC_RELEASE);

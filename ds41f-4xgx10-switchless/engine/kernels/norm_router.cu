@@ -49,6 +49,7 @@ __device__ __forceinline__ bool oea_row_exact(int r, int M, const int* sess, con
     r0 = 0;
   }
   const int u = min(max(slot[r0], 0), max_units - 1);
+  if (state[4 * max_units + u] == 1) return true;  // fq: an exact session (Model::guard_seed)
   if (dsml_guard) {
     const int dp = state[u];
     if (dp >= 0 && dp == pos[r0] && state[max_units + u] == tok[r0]) return true;
