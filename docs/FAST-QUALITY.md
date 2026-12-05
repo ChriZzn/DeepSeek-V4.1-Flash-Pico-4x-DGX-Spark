@@ -33,10 +33,15 @@ Same build, same benchmark (`tools/bench/bench.py`), T=0 unless marked. Each fig
 
 How the T=1 and thinking rows were measured:
 
-- **T=1** is the server's default when a client sends no temperature, which is what ANALYSIS.md found the production client does. T=1 never uses relaxed acceptance. Each figure is the median of 16 requests from two alternating restarts.
+- **T=1** is the server's default when a client sends no temperature, which is what ANALYSIS.md found the production client does. T=1 never uses relaxed acceptance. Each figure is the median of 16 requests from two alternating restarts. These runs used the `OEA=2` version of the profile; one-user steps have no batch core, and the final profile's 3-request run agrees (92 / 184).
 - **Thinking:** the median, across hard thinking tasks, of each task's own tok/s, with 8 tasks running at once.
 
 **The one place the speed is not kept: one user at T=0 (chat 78%, code 96%).** That cost comes from capping relaxed acceptance. The cap is exactly what stops long answers from looping, and every looser rule tried brought the loops back (section 4). That includes two structural rules built for this work: requiring a payoff, and staying loose only for an answer's start.
+
+Two levers that add no deviations were measured as well; neither helps:
+
+- **Tighter one-user pruning:** cuts the step by at most 2% (23.0 → 22.6 ms at 1 user × 8 rows).
+- **Draft length** (`DRAFT_DYN` 2, 4 and 5 against 3): 100–107 chat and 209–239 code tok/s, within fast-quality's own spread.
 
 ### Quality
 
@@ -49,7 +54,7 @@ Columns:
 | Check | lossless | max-speed as shipped | max-speed, fixed build | fast-quality |
 |---|---|---|---|---|
 | Tool calls and JSON-mode answers, 16 clients, broken | — | 6 of 1,920 (and 1–4 per 960 in earlier runs) | **0 of 1,920** | **0 of 960** (and 0 of 1,920 with `OEA=2`) |
-| Thinking probe, failed tasks (runaways + wrong answers), same 256 tasks | 1 + 1 of 256 (0.8%) | 2.6% runaways (ANALYSIS.md) | 12 + 0 of 256 (4.7%) | **8 + 3 of 512 (2.1%)** in two runs |
+| Thinking probe, failed tasks (runaways + wrong answers), same 256 tasks | 1 + 1 of 256 (0.8%) | 2.6% runaways (ANALYSIS.md) | 12 + 0 of 256 (4.7%) | **8 + 3 of 512 (2.1%)** in two runs; p = 0.05 against the fixed build's max-speed |
 | Long answers, tuning set (7 × 3,000 tokens): looped texts / worst repeated 8-grams | 0 / 0.0% | same as the fixed build (the fixes don't touch one-user steps) | 3 / 18.7% | **0 / 1.5%** |
 | Long answers, held-out set (8 × 3,000 tokens, never used for tuning): looped texts / worst | 0 / 0.6% | — | 2 / 37.0% (plus one at 7.6%) | **0 / 3.1%** |
 | Perplexity of its own long answers (tuning set; held-out set) | 1.104; 1.103 | — | 1.537; 1.446 | 1.264; 1.250 |
@@ -83,7 +88,7 @@ The fix does not change speed. Exact JSON routing costs about 5% of wall time wh
 
 JSON asked for only in the prompt (no `response_format`) was never broken in any profile: 0 wrong values of 504 on max-speed. Some answers put a sentence before the JSON.
 
-### 2. Thinking failures: better pruning halves them, with no extra rule for thinking
+### 2. Thinking failures: fewer with better pruning, with no extra rule for thinking
 
 Failed tasks on the probe, as runaways + wrong answers:
 
@@ -99,7 +104,7 @@ Failed tasks on the probe, as runaways + wrong answers:
 
 Pooled over the four runs with `FQ_RENORM=0` and a larger core (`OEA=2` or the adaptive core), 21 of 1,024 tasks failed (2.1%):
 
-- Against max-speed's 4.7%: fewer (p ≈ 0.02).
+- Against max-speed: fewer. Max-speed failed 4.7% on this build in one run, and 3.4% of runaways pooled over earlier builds (22 of 640). p ≈ 0.02 against the one run.
 - Against lossless's 0.8%: higher, but not significantly so with these samples (p ≈ 0.13).
 
 Task 186, the most frequent wrong answer, is wrong in lossless too. Only exact routing inside `<think>` reached zero runaways, at lossless thinking speed (see trade-offs).
@@ -132,12 +137,14 @@ Tuning set, 7 long answers, one user:
 | logit gap ≤ 1 | 138.0 | 1.193 | 0.30 / 1.9% | 0 |
 | **logit gap ≤ 2 (fast-quality)** | **147–149** | 1.25–1.30 | **0.16–0.32 / ≤ 1.5%** | **0** (5 runs) |
 | logit gap ≤ 2.5 | 156.2 | 1.352 | 2.99 / 18.7% | 1 (the code) |
-| max-speed's rule for an answer's first 512 tokens, then gap ≤ 2 (`FQ_RELAX_LOOSE_N=512`) | 180.0 | 1.306 | 9.79 / 44.7% | 4 (and 3 of 8 held-out) |
+| max-speed's rule for an answer's first 512 tokens, then gap ≤ 2 (`FQ_RELAX_LOOSE_N=512`) | 180.0 | 1.306 | 9.79 / 44.7% | 2 (and 2 of 8 held-out, plus one at 6.2%) |
 
 Two structural rules were built to break this trade-off:
 
-- **A relaxed draft stands only if 2 more drafts are accepted after it** (`FQ_RELAX_RUN=2`, with max-speed's 0.5% floor). One-user chat ran at 98 tok/s, slower than gap ≤ 2's 103. Relaxed acceptance's speed comes from deviations at the end of an accepted run, each worth about one token. So its speed is proportional to the number of deviations, and the deviations are what steer the text.
+- **A relaxed draft stands only if 2 more drafts are accepted after it** (`FQ_RELAX_RUN=2`, with max-speed's 0.5% floor). One-user chat ran at 98 tok/s, no faster than gap ≤ 2 (fast-quality's own runs: 100–108). So most of max-speed's relaxed accepts are not followed by further accepted drafts. Each is worth about one token, and the speed grows with the number of deviations. That reading is an inference: relaxed accepts were not counted directly.
 - **Loose only at an answer's start** (`FQ_RELAX_LOOSE_N=512`): max-speed's chat speed (146 tok/s, 512-token answers). But the drift in the first 512 tokens is enough to make the rest loop under the strict rule (table above).
+  - **The switch does hold:** in 4 texts of 3,000 tokens, logged per token, there were 20–61 deviations beyond the cap before token 512 and 1 after it, at token 512 itself. Fast-quality's own control run had 0 anywhere.
+  - **The later text gets fast and repetitive on its own:** after the early drift, the model and the drafter agree more.
 
 So at T=0 there is no relaxed-acceptance speed without its damage. Gap ≤ 2 is the loosest rule that stayed clean, on the held-out set as well.
 
@@ -152,7 +159,7 @@ KL (nats) and harness step time (ms; the top-20 dump slows every run alike):
 | max-speed pruning | 0.244 / 103 | 0.287 / 67 | 0.203 / 36 | 0.054 / 23 |
 | `FQ_RENORM=0` | 0.195 / 103 | 0.199 / 67 | 0.139 / 37 | 0.026 / 23 |
 | + adaptive core, threshold 0.7 | 0.141 / 106.5 | — | — | — |
-| **+ adaptive core, threshold 0.5 (fast-quality)** | **0.118 / 110** | **0.147 / 69** | **0.119 / 37** | **0.026 / 23** |
+| **+ adaptive core, threshold 0.5 (fast-quality)** | **0.118 / 110** | **0.147 / 69** | **0.119 / 37** | **0.026 / 23** (one session has no batch core: the `FQ_RENORM=0` run) |
 | + adaptive core, threshold 0.3 | 0.107 / 112 | 0.144 / 69 | — | — |
 | + `OEA=2,24,9` (every row's top 2) | 0.116 / 113 | 0.142 / 69 | 0.121 / 37 | 0.026 / 23 |
 | + adaptive core, ranks 2–3 at threshold 0.5 | 0.083 / 125 | — | — | — |
