@@ -5,6 +5,7 @@
 # Usage:
 #   ./start.sh                    # Uses PROFILE from .env (default: max-speed)
 #   PROFILE=lossless ./start.sh   # Override to strictly lossless mode
+#   PROFILE=fast-quality ./start.sh  # max-speed with its quality fixes (see the profile below)
 #   PICO_EXTRA="--setenv ..." ./start.sh
 set -euo pipefail
 
@@ -17,7 +18,7 @@ ENV_PROFILE="${PROFILE:-}"
 [ -n "$ENV_PROFILE" ] && PROFILE="$ENV_PROFILE"
 
 PROFILE="${PROFILE:-max-speed}"
-MS_DROP="${MS_DROP:-}"   # max-speed only: groups of approximations to leave out (see the profile below)
+MS_DROP="${MS_DROP:-}"   # max-speed and fast-quality: groups of approximations to leave out (see the profile below)
 MODEL_VARIANT="${MODEL_VARIANT:-official}"
 MODEL_NAME="${MODEL_NAME:-DeepSeek-V4.1-Flash-1017}"
 LISTEN_ADDR="${LISTEN_ADDR:-127.0.0.1 0.0.0.0}"
@@ -89,7 +90,7 @@ if [ "$USE_HAIRPIN" = "1" ]; then
 fi
 
 case "$PROFILE" in
-  max-speed)
+  max-speed | fast-quality)
     test -f "$CF_MLP_FILE" || { echo "ERROR: Missing $CF_MLP_FILE"; exit 1; }
     # Local addition: MS_DROP="group ..." (from .env or the environment) leaves groups of this profile's
     # approximations out; a dropped group runs as in the lossless profile. Groups:
@@ -131,6 +132,17 @@ case "$PROFILE" in
     if ms_keep prune; then
       ARGS+=("--setenv" "DSGB10_MOE_PRUNE=0.14,4,1.0,1,0" "--setenv" "DSGB10_OEA=1,24,9" "--setenv" "DSGB10_MOE_PRUNE_WIDE=0.0,2,1")
     fi
+    # fast-quality: max-speed with the settings that fixed most of its quality loss at (almost) its speed
+    # (FAST-QUALITY.md). Later values of a variable win over max-speed's above.
+    #   relax  accept a draft only when its logit is at most 2 below the top token's: max-speed's rule (any draft
+    #          with 0.5% probability) steers long answers into the drafter's repetitive style and loops
+    #   prune  kept experts keep their own routing weights (no renormalisation), and every row's top 2 experts
+    #          are in the batch's loaded set (OEA mode 2): about half the output shift of max-speed's pruning,
+    #          and thinking runaways near the lossless profile's rate
+    if [ "$PROFILE" = fast-quality ]; then
+      if ms_keep relax; then ARGS+=("--setenv" "DSGB10_RELAX=2.0"); fi
+      if ms_keep prune; then ARGS+=("--setenv" "DSGB10_FQ_RENORM=0" "--setenv" "DSGB10_OEA=2,24,9"); fi
+    fi
     ;;
   lossless)
     test -f "$CF_MLP_LOSSLESS_FILE" || { echo "ERROR: Missing $CF_MLP_LOSSLESS_FILE"; exit 1; }
@@ -145,7 +157,7 @@ case "$PROFILE" in
     )
     ;;
   *)
-    echo "ERROR: Unknown PROFILE='$PROFILE' (expected: max-speed | lossless)"
+    echo "ERROR: Unknown PROFILE='$PROFILE' (expected: max-speed | fast-quality | lossless)"
     exit 2
     ;;
 esac
