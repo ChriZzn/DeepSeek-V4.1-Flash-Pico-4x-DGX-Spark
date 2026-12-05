@@ -1,14 +1,14 @@
-# fast-quality: max-speed's speed without its quality bugs
+# fast-quality: max-speed with its quality bugs fixed, at most of its speed
 
 Work on 2026-12-05 on the four-box ring (dgx01–dgx04), following up `~/Desktop/ANALYSIS.md`.
 
-- **Code:** branch `fast-quality` of the local repo, commits `449ede6` … `3266e95`, on top of `main`, not pushed.
+- **Code:** branch `fast-quality` of the local repo, commits `449ede6` and later, on top of `main`, not pushed.
 - **On dgx01:** the same changes are applied as an uncommitted diff in `~/DeepSeek-V4.1-Flash-Pico-4x-DGX-Spark`, and the engine has been rebuilt from them.
 - **To run it:** `~/ds4/ds4 restart fast-quality`, or `PROFILE=fast-quality` in `.env`.
 
 ## Result
 
-`fast-quality` is the max-speed profile with three bugs fixed and three settings changed. Those three settings are its only differences from max-speed (start.sh):
+`fast-quality` is the max-speed profile with three settings changed. Those settings are its only differences from max-speed (start.sh):
 
 | Variable | max-speed | fast-quality |
 |---|---|---|
@@ -16,7 +16,7 @@ Work on 2026-12-05 on the four-box ring (dgx01–dgx04), following up `~/Desktop
 | `DSGB10_FQ_RENORM` (kept routing weights after pruning) | renormalised to sum to the full top-6 | **0**: kept experts keep their own weights |
 | `DSGB10_OEA` (experts every row may use in a batch step) | `1,24,9`: the batch core is every row's top 1 | `2,24,9`: every row's top 2 |
 
-The bug fixes (structured-output guard, wide-router race, guard history) apply to every profile.
+The fixes in the engine apply to every profile, max-speed included: the guard fix and exact JSON routing (section 1), and the wide-router race (section 3).
 
 ### Speed
 
@@ -26,26 +26,33 @@ Same build, same benchmark (`tools/bench/bench.py`), T=0 unless marked. Each fig
 |---|---|---|---|---|
 | 1 user, chat | 83 | 139 | 103 | 74% |
 | 1 user, code | 137 | 245 | 223 | 91% |
-| 1 user, chat, T=1 | — | 94 | 89–95 | ≈ 100% |
+| 1 user, chat / code, T=1 (16 requests each) | — | 90 / 193 | 94 / 193 | ≈ 100% |
 | 8 users | 288 | 504 | 489 | 97% |
 | 16 users | 391 | 677 | 631 | 93% |
 | Thinking, per stream, 8 at once | 27–32 | 51.6 | 51.6 | 100% |
 
-The 1-user T=0 chat cost comes from capping relaxed acceptance. That cap is exactly what stops long answers from looping, and no looser cap stayed clean (section 4).
+**The one place the speed is not kept: one user at T ≤ 0.25, chat (74%) and code (91%).** That cost comes from capping relaxed acceptance. The cap is exactly what stops long answers from looping, and every looser rule tried brought the loops back (section 4).
 
-T=1 is the server's default when a client sends no temperature. It never uses relaxed acceptance, so it keeps max-speed's speed.
+T=1 is the server's default when a client sends no temperature. It never uses relaxed acceptance, and it measured the same on both profiles: medians of 16 requests from two alternating restarts each. The thinking row is the median, across hard thinking tasks, of each task's own tok/s, at 8 tasks running at once.
 
 ### Quality
 
-| Check | lossless | max-speed | fast-quality |
-|---|---|---|---|
-| Tool calls and JSON-mode answers, 16 clients, broken (1,920 each) | — | 6 (and 1–4 per 960 before) | **0** |
-| Thinking runaways (8,000 tokens without an answer), 256 hard tasks a run, 8 at once | 3 of 512 (0.6%) | 22 of 640 (3.4%) | **6 of 512 (1.2%)**; p = 0.009 against max-speed |
-| Long answers, tuning set (7 × 3,000 tokens): looped texts / worst repeated 8-grams | 0 / 0.0% | 3 / 18.7% | **0 / 1.5%** |
-| Long answers, held-out set (8 × 3,000 tokens, never used for tuning): looped texts / worst | 0 / 0.6% | 2 / 37.0% (plus one at 7.6%) | **0 / 3.1%** |
-| Perplexity of its own long answers (tuning set; held-out set) | 1.104; 1.103 | 1.537; 1.446 | 1.256; 1.274 |
-| Output shift from pruning, teacher-forced, KL against unpruned (16 users; 8; 4; 1 user) | 0 | 0.244; 0.287; 0.203; 0.054 | **0.116; 0.142; 0.121; 0.026** |
-| One-user logprob test against lossless (`full_bench --sections logprobs`): KL | 0 | 0.280 | **0.130** |
+Columns:
+
+- **max-speed as shipped:** the build before this work.
+- **max-speed, fixed build:** max-speed's settings on the final build. The guard and race fixes act on every profile, so they show up in this column as well.
+- **fast-quality:** the three setting changes on top of the fixed build.
+
+| Check | lossless | max-speed as shipped | max-speed, fixed build | fast-quality |
+|---|---|---|---|---|
+| Tool calls and JSON-mode answers, 16 clients, broken | — | 6 of 1,920 (and 1–4 per 960 in earlier runs) | **0 of 1,920** | **0 of 1,920** |
+| Thinking probe, failed tasks (runaways + wrong answers) | 3 + 0 of 512 (0.6%) without pruning (lossless, or max-speed without pruning) | 2.6% runaways (ANALYSIS.md) | 12 + 0 of 256 (4.7%) | **6 + 4 of 512 (2.0%)**; p = 0.03 against the fixed build's max-speed |
+| Long answers, tuning set (7 × 3,000 tokens): looped texts / worst repeated 8-grams | 0 / 0.0% | same as the fixed build (the fixes don't touch one-user steps) | 3 / 18.7% | **0 / 1.5%** |
+| Long answers, held-out set (8 × 3,000 tokens, never used for tuning): looped texts / worst | 0 / 0.6% | — | 2 / 37.0% (plus one at 7.6%) | **0 / 3.1%** |
+| Perplexity of its own long answers (tuning set; held-out set) | 1.104; 1.103 | — | 1.537; 1.446 | 1.256; 1.274 |
+| Output shift from pruning, teacher-forced, KL against unpruned (16 users; 8; 4; 1 user) | 0 | 0.242 at 16 users, and runs differed by 0.119 between repeats | 0.244; 0.287; 0.203; 0.054 | **0.116; 0.142; 0.121; 0.026** |
+
+The thinking probe has 256 hard tasks a run (exact base64 decoding at low effort), 8 at once. A runaway is a task that thinks until the 8,000-token limit and never answers. It is a deliberately hard synthetic task: its rates are not production rates (ANALYSIS.md).
 
 ## What was wrong, and what changed
 
@@ -73,11 +80,21 @@ The fix does not change speed. Exact JSON routing costs about 5% of wall time wh
 
 JSON asked for only in the prompt (no `response_format`) was never broken in any profile: 0 wrong values of 504 on max-speed. Some answers put a sentence before the JSON.
 
-### 2. Thinking runaways: the pruning, not the thinking guard
+### 2. Thinking failures: fewer with better pruning, not with the thinking guard
 
-- With the guard fixed, routing `<think>` rows exactly (`THINK_EXACT=7 THINK_MINK=6`) gave 0 runaways of 256. But thinking ran at lossless speed (32.7 tok/s per stream against 51.6).
-- A middle setting, `FQ_THINK_K0=3` (`<think>` rows keep their own top 3), gave 6 of 512 at 44–45 tok/s per stream.
-- Fixing the pruning itself (`FQ_RENORM=0`, `OEA=2`) gave the same 6 of 512 at the full 51.6 tok/s per stream. It is in the profile; `FQ_THINK_K0` is not.
+Failed tasks on the probe, as runaways + wrong answers:
+
+| Setting | Failed tasks | Thinking tok/s per stream |
+|---|---|---|
+| max-speed, fixed build | 12 + 0 of 256 | 51.6 |
+| `<think>` rows routed exactly (`THINK_EXACT=7 THINK_MINK=6`) | 0 + 1 of 256 | 32.7, lossless speed |
+| `FQ_THINK_K0=3` (`<think>` rows keep their own top 3) with `FQ_RENORM=0` | 4 + 1 of 256 | 45.1 |
+| the same with `OEA=2` as well | 2 + 1 of 256 | 44.2 |
+| **fast-quality** (`FQ_RENORM=0 OEA=2`, two runs) | **6 + 4 of 512** | **51.6–51.8** |
+
+Wrong answers are a separate count from runaways. Task 186 answers wrong in every one of these runs, with exact routing as well, and runs away on max-speed. Task 217 answers wrong once and runs away on max-speed. So at least 2 of the 4 wrong answers are tasks that max-speed never finishes.
+
+Without pruning (lossless, or max-speed without pruning), the same probe failed 3 of 512, all runaways. fast-quality is between that and max-speed. Exact routing inside `<think>` closes most of the remaining gap, but at lossless thinking speed (see trade-offs).
 
 ### 3. Race in the wide router (fixed; commit `d34f742`)
 
@@ -120,7 +137,7 @@ KL (nats) and harness step time (ms; the top-20 dump slows every run alike):
 |---|---|---|---|---|
 | max-speed pruning | 0.244 / 103 | 0.287 / 67 | 0.203 / 36 | 0.054 / 23 |
 | `FQ_RENORM=0` | 0.195 / 104 | 0.199 / 67 | 0.139 / 36 | 0.026 / 23 |
-| `FQ_RENORM=0 OEA=2,24,9` (fast-quality) | **0.116 / 113** | **0.142 / 69** | **0.121 / 37** | 0.026 / 23 |
+| `FQ_RENORM=0 OEA=2,24,9` (fast-quality) | **0.116 / 113** | **0.142 / 69** | **0.121 / 37** | **0.026 / 23** |
 | + `FQ_ROW0_K0=3` | 0.104 / 117 | — | — | — |
 | + `FQ_SESS_ROW0=1` | — | — | 0.102 / 40 | — |
 | no singleton prune (`MOE_PRUNE=0.14,4`) | — | — | — | 0.012 / 29 |
@@ -146,8 +163,8 @@ Not worth it:
 ## Trade-offs and options
 
 - **More 16-user throughput:** `MS_SET="OEA=1,24,9"` returns to max-speed's batch core: about +5% at 16 users. It keeps `FQ_RENORM=0`, which accounts for about a third of the KL gain at 16 users.
-- **Fewer thinking runaways still:** `MS_SET="THINK_EXACT=7 THINK_MINK=6 THINK_EXACT_WIDE_MAXR=0"` gave 0 runaways of 256, at lossless thinking speed.
-- **Max-speed's 1-user chat speed back:** `MS_SET="RELAX=1e9"`. This brings the long-answer loops back.
+- **Fewer thinking failures still:** `MS_SET="THINK_EXACT=7 THINK_MINK=6 THINK_EXACT_WIDE_MAXR=0"` gave 0 runaways and 1 wrong answer of 256, at lossless thinking speed.
+- **Max-speed's 1-user T=0 speed back:** use `PROFILE=max-speed`. The bug fixes stay, but the long-answer loops come back.
 - Untested idea: accept a relaxed draft only when it lets at least two more drafts be accepted exactly. This would keep the long runs that give relaxed acceptance its speed while dropping most relaxed tokens.
 
 ## New engine switches (default off unless stated)

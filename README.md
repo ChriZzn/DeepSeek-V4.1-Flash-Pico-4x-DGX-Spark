@@ -118,7 +118,7 @@ Day-to-day controls:
 - `./status.sh` — service health, `/v1/models`, 4-node unified RAM, ConnectX-7 hardware counters.
 - `./stop.sh` (or `./stop.sh --forget` to clear kept KV sessions).
 - `PROFILE=lossless ./start.sh` — switch to strictly exact FP16/BF16 mode without editing `.env`.
-- `PROFILE=fast-quality ./start.sh` — max-speed without its long-answer loops, broken tool calls under load and most of its pruning error ([docs/FAST-QUALITY.md](docs/FAST-QUALITY.md)).
+- `PROFILE=fast-quality ./start.sh` — max-speed without its long-answer loops and with about half of its pruning error (the tool-call fix applies to every profile) ([docs/FAST-QUALITY.md](docs/FAST-QUALITY.md)).
 
 ---
 
