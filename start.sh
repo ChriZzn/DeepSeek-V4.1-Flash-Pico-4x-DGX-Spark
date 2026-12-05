@@ -143,7 +143,12 @@ case "$PROFILE" in
     #          loose acceptance and verifies too many drafts once acceptance is near-exact (the acceptance rule is unchanged)
     if [ "$PROFILE" = fast-quality ]; then
       if ms_keep relax; then ARGS+=("--setenv" "DSGB10_RELAX=2.0"); fi
-      if ms_keep prune; then ARGS+=("--setenv" "DSGB10_FQ_RENORM=0" "--setenv" "DSGB10_FQ_OEA_ADAPT=2,0.5"); fi
+      # think: <think> rows of narrow steps (1-2 users) route exactly; pruned, a lone thinking request deliberated
+      #        2.5x as long (median 1,882 reasoning tokens against 764) and reached its answer later, not sooner
+      if ms_keep prune; then
+        ARGS+=("--setenv" "DSGB10_FQ_RENORM=0" "--setenv" "DSGB10_FQ_OEA_ADAPT=2,0.5")
+        ARGS+=("--setenv" "DSGB10_THINK_EXACT=3" "--setenv" "DSGB10_THINK_MINK=6")
+      fi
       test -f "$CF_MLP_LOSSLESS_FILE" || { echo "ERROR: Missing $CF_MLP_LOSSLESS_FILE"; exit 1; }
       ARGS+=("--setenv" "DSGB10_CF_MLP=$CF_MLP_LOSSLESS_FILE")
     fi
