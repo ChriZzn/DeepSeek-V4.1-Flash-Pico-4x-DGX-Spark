@@ -25,16 +25,16 @@ The fixes in the engine apply to every profile, max-speed included: the guard fi
 
 ### Speed
 
-Same build, same benchmark (`tools/bench/bench.py`), T=0 unless marked. Each figure is the mean, across runs on the final build, of every run's median: 4 runs for max-speed, 4–7 for fast-quality. Lossless is from `.env`'s notes, except for thinking.
+Same build, same benchmark (`tools/bench/bench.py`), T=0 unless marked. The first columns are the means of every run's median across the runs on the final build (5–9 runs each), with the range of single runs in brackets. Lossless is from `.env`'s notes, except for thinking. The last column is one back-to-back pair from the same session.
 
-| tok/s | lossless | max-speed | fast-quality | fast-quality / max-speed |
-|---|---|---|---|---|
-| 1 user, chat | 83 | 138 | 123 | 89% |
-| 1 user, code | 137 | 241 | 229 | 95% |
-| 1 user, chat, T=1 | — | 94 | 107 | **115%** |
-| 1 user, code, T=1 | — | 198 | 194 | 98% |
-| 8 users | 288 | 505 | 495 | 98% |
-| 16 users | 391 | 676 | 647 | 96% |
+| tok/s | lossless | max-speed | fast-quality | fast-quality / max-speed | same session |
+|---|---|---|---|---|---|
+| 1 user, chat | 83 | 138 (131–143) | 123 (120–126) | **89%** | 124 / 139 |
+| 1 user, code | 137 | 236 (226–246) | 229 (223–236) | 97% | 225 / 228 |
+| 1 user, chat, T=1 | — | 94 | 107 | 115% | — |
+| 1 user, code, T=1 | — | 198 | 194 | 98% | — |
+| 8 users | 288 | 499 (476–518) | 497 (490–511) | 100% | 511 / 476 |
+| 16 users | 391 | 671 (653–695) | 647 (631–660) | 96% | 644 / 653 |
 | Thinking, per stream, 8 at once | 31.7 | 51.6 | 52.6–53.0 | 100% |
 | Thinking, 1 user: wall time for 32 hard tasks (lower is better) | — | 309 s | 242–244 s | **1.27× faster** |
 
@@ -46,13 +46,17 @@ How the T=1 and thinking rows were measured:
 - **Thinking, 8 at once:** the median, across hard thinking tasks, of each task's own tok/s.
 - **Thinking, 1 user:** wall time for the whole set. Per token fast-quality is slower here (132 against 153 tok/s), because `<think>` rows route exactly. But it reaches the answers sooner, because pruned thinking deliberates longer (section 2).
 
-**Where the speed is not fully kept: one user at T=0 (chat 89%, code 95%), and 16 users (96%; 95% in the two runs with the final gate model, 649 and 631 tok/s).** The one-user cost comes from capping relaxed acceptance. The cap is exactly what stops long answers from looping, and every looser rule tried brought the loops back (section 4). That includes two structural rules built for this work: requiring a payoff, and staying loose only for an answer's start.
+**Where the speed is not fully kept: one user at T=0, chat (89%).** Code (97%) and 16 users (96%) are within max-speed's own run-to-run spread; in a back-to-back pair they came to 99%. The chat cost comes from capping relaxed acceptance. The cap is exactly what stops long answers from looping, and every looser rule tried brought the loops back (section 4). That includes two structural rules built for this work: requiring a payoff, and staying loose only for an answer's start.
 
 The gate model won most of the gap back (section 6): fast-quality's one-user chat went from 101–106 to 120–126 tok/s. Other levers that add no deviations were measured as well; none helps:
 
 - **Tighter one-user pruning:** cuts the step by at most 2% (23.0 → 22.6 ms at 1 user × 8 rows).
 - **Draft length** (`DRAFT_DYN` 2, 4 and 5 against 3): 100–107 chat and 209–239 code tok/s, within fast-quality's own spread.
-- **Upstream Wave 12's gate**, its `cfmlp_wave12.bin` and its ratio gate: 116–123 chat tok/s, no better than the lossless gate model.
+- **Upstream Wave 12's gate**, its `cfmlp_wave12.bin` and its ratio gate: 116–123 chat tok/s, no better than the lossless gate model. Its `DRAFT_FP4=79` and `COPY_ENTER=16`: within noise.
+- **A looser gap with the copy guard, with the lossless gate model:**
+  - Gap 3: chat 124–136 tok/s, about 93% of max-speed; code at or above max-speed. But a held-out text reached 7.0% repeated 8-grams, and tuning perplexity rose to 1.40.
+  - Gap 2.5: the held-out Go code looped (24.8%).
+  - Neither is in the profile.
 
 ### Quality
 
