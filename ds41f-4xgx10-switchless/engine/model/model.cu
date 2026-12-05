@@ -190,6 +190,27 @@ bool oea_solo() {
   return v;
 }
 
+// fq: DSGB10_FQ_EXACT_LAYERS=0,1,38-39: these layers' MoE routes exactly (no DSGB10_OEA re-routing, no pruning) in
+// every decode step; the rest as configured
+uint64_t fq_exact_layers() {
+  static const uint64_t m = [] {
+    uint64_t v = 0;
+    const char* e = getenv("DSGB10_FQ_EXACT_LAYERS");
+    for (const char* q = e; q && *q;) {
+      char* end;
+      long a = strtol(q, &end, 10), b = a;
+      if (end == q) break;
+      q = end;
+      if (*q == '-') b = strtol(q + 1, &end, 10), q = end;
+      for (long l = std::max(0L, a); l <= std::min(63L, b); ++l) v |= 1ull << l;
+      if (*q == ',') ++q;
+    }
+    if (v) fprintf(stderr, "model: DSGB10_FQ_EXACT_LAYERS=%s: those layers route exactly\n", e);
+    return v;
+  }();
+  return m;
+}
+
 bool unfused16() {
   static const bool u = !(getenv("DSGB10_FUSED16") && atoi(getenv("DSGB10_FUSED16")));
   return u;
@@ -1084,6 +1105,8 @@ void Model::Impl::ffn(int L, int R, bool dumps, Sink* sink, int pos0) {
   const bool wide = R > kDecodeRows;
   const int wx = wide ? wide_exact() : 0;
   const int* osess = oea_solo() ? nullptr : in_d->sess;  // exact: no re-routing of one session's rows
+  const bool fqx = (fq_exact_layers() >> L) & 1ull;  // fq: this layer routes exactly (no re-routing, no pruning)
+  dsk::g_fq_exact_moe = fqx;
   const int lx = R > dsk::kLowRows && !wide ? r16_exact() : 0;
   // the wide step's shared expert beside the gate and the router (side stream sb), whenever the wide
   // MoE (moe_prefill) runs; not with DSGB10_WIDE_EXACT's decode MoE (bit 8), which computes the shared expert itself
@@ -1142,7 +1165,7 @@ void Model::Impl::ffn(int L, int R, bool dumps, Sink* sink, int pos0) {
       else if (const char* e2 = getenv("DSGB10_OEA")) std::sscanf(e2, "%d,%d,%d", &k0, &kp, &mr);
       return std::make_pair(k0, kp);
     }();
-    if (oea.first > 0)
+    if (oea.first > 0 && !fqx)
       dsk::router_topk_oea(gl, w.gate_bias, R, kExperts, ridx, rwts, kRouteScale, oea.first, oea.second, st, osess,
                            &in_d->rows, in_d->tokens, in_d->pos, in_d->slot, dsml_state, kMaxUnits);
     else
@@ -1168,7 +1191,7 @@ void Model::Impl::ffn(int L, int R, bool dumps, Sink* sink, int pos0) {
       else if (const char* e2 = getenv("DSGB10_OEA")) std::sscanf(e2, "%d,%d,%d", &k0, &kp, &mr);
       return std::make_pair(k0, kp);
     }();
-    if (oea.first > 0)
+    if (oea.first > 0 && !fqx)
       dsk::router_topk_oea(gl, w.gate_bias, R, kExperts, ridx, rwts, kRouteScale, oea.first, oea.second, st, osess,
                            &in_d->rows, in_d->tokens, in_d->pos, in_d->slot, dsml_state, kMaxUnits);
     else
@@ -1243,6 +1266,7 @@ void Model::Impl::ffn(int L, int R, bool dumps, Sink* sink, int pos0) {
     dsk::moe_routed(yq, ys, R, gl, w.gate_bias, kExperts, kRouteScale, w.moe, moe_ws, ymoe, mc, st, ridx, rwts, osess,
                     &in_d->rows, 0, in_d->tokens, in_d->pos, in_d->slot, in_d->sess, dsml_state, kMaxUnits);
   }
+  dsk::g_fq_exact_moe = false;
   if (route_ring) k_route_copy<<<1, 128, 0, st>>>(ridx, in_d, L, route_ring);
   l2pf(1, L + 1, R);
   join(sa);  // the mixes

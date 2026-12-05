@@ -377,7 +377,8 @@ __device__ __forceinline__ void router_row(const float* logits, const float* bia
 // row's top-k0), taken in the row's own rank order among its top-kp by the biased key; slots not filled that way
 // keep the row's natural picks in rank order. The weights: router_row's formula over the chosen scores. One warp.
 __device__ __forceinline__ void router_row_oea(const float* logits, const float* bias, int E, float route_scale,
-                                               const uint32_t* cmask, int k0, int kp, int& id_out, float& w_out) {
+                                               const uint32_t* cmask, int k0, int kp, int& id_out, float& w_out,
+                                               float alpha = 1.f) {
   constexpr int kPer = 16, kMaxP = 24;
   const int lane = threadIdx.x & 31;
   float sc[kPer], key[kPer];
@@ -428,11 +429,21 @@ __device__ __forceinline__ void router_row_oea(const float* logits, const float*
   }
   for (int k = k0; k < kp && n < kTopK; ++k)
     if (!(used >> k & 1u)) cid[n] = ids[k], cs[n] = scs[k], ++n;
-  const float sum = (((cs[0] + cs[4]) + cs[2]) + ((cs[1] + cs[5]) + cs[3])) + 1e-20f;
+  float sum = (((cs[0] + cs[4]) + cs[2]) + ((cs[1] + cs[5]) + cs[3])) + 1e-20f;
+  if (alpha < 1.f) {  // fq (DSGB10_FQ_RENORM=A < 1): the weights over sum^A * (the row's own top-6 sum)^(1-A)
+    const float nat = (((scs[0] + scs[4]) + scs[2]) + ((scs[1] + scs[5]) + scs[3])) + 1e-20f;
+    sum = alpha <= 0.f ? nat : expf(alpha * logf(sum) + (1.f - alpha) * logf(nat));
+  }
   id_out = 0, w_out = 0.f;
 #pragma unroll
   for (int k = 0; k < kTopK; ++k)
     if (lane == k) id_out = cid[k], w_out = cs[k] / sum * route_scale;
+}
+
+// fq: the kept weights' scale-up after pruning: (all / kept)^alpha (alpha 1: renormalised, as before; 0: the original
+// weights)
+__device__ __forceinline__ float fq_renorm(float all_over_kept, float alpha) {
+  return alpha >= 1.f ? all_over_kept : alpha <= 0.f ? 1.f : powf(all_over_kept, alpha);
 }
 
 }  // namespace dsk

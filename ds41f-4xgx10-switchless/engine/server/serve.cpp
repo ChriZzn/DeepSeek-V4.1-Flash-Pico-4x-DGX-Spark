@@ -2212,6 +2212,19 @@ class Server {
   // requests held for the session go on.
   void finish(Flight& f, uint32_t why) {
     const fe::SubmitHeader& h = f.rq.h;
+    {  // fq (DSGB10_HIST_DUMP=FILE, measurement only): each finished request's prompt and reply as token ids, a line each
+      static FILE* const hd = [] {
+        const char* v = getenv("DSGB10_HIST_DUMP");
+        return v && *v ? std::fopen(v, "a") : (FILE*)nullptr;
+      }();
+      if (hd) {
+        std::fprintf(hd, "%llu %zu %zu", (unsigned long long)h.req_id, f.rq.prompt.size(), f.out.size());
+        for (const int32_t t : f.rq.prompt) std::fprintf(hd, " %d", t);
+        for (const int32_t t : f.out) std::fprintf(hd, " %d", t);
+        std::fprintf(hd, "\n");
+        std::fflush(hd);
+      }
+    }
     if (f.t_done <= 0) done(f.rq, why, (uint32_t)f.q, (uint32_t)f.out.size(), f.t_start, f.t_first);
     Io::forget(f.rq);
     const double t_end = f.t_done > 0 ? f.t_done : now_s();  // DSGB10_END_EARLY: its DONE went out inside its run
