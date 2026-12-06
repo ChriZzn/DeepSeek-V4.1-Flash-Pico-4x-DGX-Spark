@@ -172,10 +172,13 @@ case "$PROFILE" in
     else
       ARGS+=("--setenv" "DSGB10_PF_ATTN32=1" "--setenv" "DSGB10_PF_MOE_AT=0")
     fi
+    # relax: greedy (T=0) one-user steps only. Sampled requests at T <= 0.25 relaxed with a raw logit gap of 1.8 in
+    # Wave 11's max-speed (a ratio of about 1/8000 at T=0.2): 1 of 18 long T=0.2 answers looped; without it 0 of 18, and
+    # a gap consistent with the temperature (0.4) was no faster.
     if ms_keep relax; then
       ARGS+=(
-        "--setenv" "DSGB10_RELAX_P=0.005" "--setenv" "DSGB10_RELAX_THRESH=0.05" "--setenv" "DSGB10_RELAX_MAXT=0.25"
-        "--setenv" "DSGB10_RELAX_TGAP=1.8" "--setenv" "DSGB10_RELAX_NOREP=2048" "--setenv" "DSGB10_RELAX=2.0"
+        "--setenv" "DSGB10_RELAX_P=0.005" "--setenv" "DSGB10_RELAX_THRESH=0.05" "--setenv" "DSGB10_RELAX_MAXT=0"
+        "--setenv" "DSGB10_RELAX_NOREP=2048" "--setenv" "DSGB10_RELAX=2.0"
       )
     fi
     if ms_keep prune; then
