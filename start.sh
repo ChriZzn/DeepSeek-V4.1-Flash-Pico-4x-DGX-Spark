@@ -143,9 +143,13 @@ case "$PROFILE" in
     #   relax    relaxed draft acceptance
     #   prefill  the 4-bit / FP8 prefill kernels
     #   widefp4  4-bit weights and the BF16 wire in wide (many-stream) decode steps
+    # Drafting as validated (Wave 11's shared values, not Wave 12's): copy drafts enter after 32 repeated tokens (with 16
+    # and relaxed acceptance, held-out long code looped), the drafter's 4-bit layers as before, and no deep-draft gate
+    # rescale (CF_TAIL was fitted for cfmlp_wave12.bin).
     test -f "$CF_MLP_LOSSLESS_FILE" || { echo "ERROR: Missing $CF_MLP_LOSSLESS_FILE"; exit 1; }
     ms_keep() { case " ${MS_DROP//,/ } " in *" $1 "*) return 1 ;; esac; return 0; }
     ARGS+=("--setenv" "DSGB10_CF_MLP=$CF_MLP_LOSSLESS_FILE" "--setenv" "DSGB10_DRAFT_DYN=3" "--setenv" "DSGB10_THINK_EXACT=1")
+    ARGS+=("--setenv" "DSGB10_COPY_ENTER=32" "--setenv" "DSGB10_DRAFT_FP4=111" "--setenv" "DSGB10_CF_TAIL=1,0")
     if ms_keep widefp4; then
       ARGS+=("--setenv" "DSGB10_WIDE_FP4=15" "--setenv" "DSGB10_WIDE_THRESH=0.12" "--setenv" "DSGB10_WIDE_COST=24,2.2,70,0.24")
     else
