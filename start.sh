@@ -133,7 +133,8 @@ case "$PROFILE" in
     #          loaded set when its weight is at least half the first's (FQ_OEA_ADAPT): about half the output shift
     #          of Wave 11 max-speed's pruning, and fewer failed thinking tasks
     #   think  <think> rows of narrow steps (1-2 users) route exactly: pruned, a lone thinking request deliberated
-    #          2.5x as long and reached its answer later
+    #          2.5x as long and reached its answer later; in wide steps they keep their top 2 and are not pruned
+    #          (THINK_OEA, as Wave 12): 8 thinking users reached their answers 10% sooner, reasoning at lossless length
     #   gate   one-session drafts are gated by the lossless profile's confidence MLP (cfmlp_cml.bin): the one trained
     #          for loose acceptance verifies too many drafts once acceptance is capped
     # MS_DROP="group ..." (from .env or the environment) leaves groups of approximations out; a dropped group runs as
@@ -185,7 +186,7 @@ case "$PROFILE" in
       ARGS+=(
         "--setenv" "DSGB10_MOE_PRUNE=0.14,4,1.0,1,0" "--setenv" "DSGB10_OEA=1,24,9" "--setenv" "DSGB10_MOE_PRUNE_WIDE=0.0,2,1"
         "--setenv" "DSGB10_FQ_RENORM=0" "--setenv" "DSGB10_FQ_OEA_ADAPT=2,0.5"
-        "--setenv" "DSGB10_THINK_EXACT=3" "--setenv" "DSGB10_THINK_MINK=6"
+        "--setenv" "DSGB10_THINK_EXACT=3" "--setenv" "DSGB10_THINK_MINK=6" "--setenv" "DSGB10_THINK_OEA=2,24"
       )
     fi
     ;;

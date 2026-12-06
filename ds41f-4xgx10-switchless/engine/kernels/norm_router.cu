@@ -116,7 +116,9 @@ __global__ void __launch_bounds__(1024) k_router_topk_oea(const float* __restric
                      (kind == 1 && thk > 0) ? thp : kp, id, w, alpha);
     else
       router_row(logits + (size_t)r * E, bias, E, route_scale, id, w);  // exact: one session's or <think>/DSML rows
-    const bool do_prune = !row_ex && ((prune_tau > 0.f && prune_min_k < kTopK) || (core_only > 0 && multi));
+    // a <think> row re-routed gently (DSGB10_THINK_OEA, or fq's DSGB10_FQ_THINK_K0) keeps its picks: no pruning
+    const bool do_prune = !row_ex && !(kind == 1 && thk > 0) &&
+                          ((prune_tau > 0.f && prune_min_k < kTopK) || (core_only > 0 && multi));
     if (do_prune) {
       float allw[kTopK];
       int allid[kTopK];
@@ -217,7 +219,9 @@ __global__ void __launch_bounds__(128) k_oea_pass2(const float* __restrict__ log
                    (kind == 1 && thk > 0) ? thp : kp, id, w, alpha);
   else
     router_row(logits + (size_t)r * E, bias, E, route_scale, id, w);
-  const bool do_prune = !row_ex && ((prune_tau > 0.f && prune_min_k < kTopK) || (core_only > 0 && multi));
+  // a <think> row re-routed gently (DSGB10_THINK_OEA, or fq's DSGB10_FQ_THINK_K0) keeps its picks: no pruning
+  const bool do_prune = !row_ex && !(kind == 1 && thk > 0) &&
+                        ((prune_tau > 0.f && prune_min_k < kTopK) || (core_only > 0 && multi));
   if (do_prune) {
     float allw[kTopK];
     int allid[kTopK];
