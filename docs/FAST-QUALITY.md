@@ -1,17 +1,15 @@
-# fast-quality: max-speed with its quality bugs fixed, at most of its speed
+# fast-quality: Wave 11 max-speed with its quality bugs fixed, at most of its speed
 
-Work on 2026-12-05 on the four-box ring (dgx01–dgx04), following up `~/Desktop/ANALYSIS.md`.
+Work on 2026-12-05 and 2026-12-06 on a four-box DGX Spark ring, following up an A/B analysis of the max-speed and lossless profiles (not in this repo).
 
-- **Code:** branch `fast-quality` of the local repo, commits `449ede6` and later, on top of `main`, not pushed.
-- **On dgx01:** the same changes are applied as an uncommitted diff in `~/DeepSeek-V4.1-Flash-Pico-4x-DGX-Spark`, and the engine has been rebuilt from them.
-- **To run it:** `~/ds4/ds4 restart fast-quality`, or `PROFILE=fast-quality` in `.env`.
-- **Service state at the end of this work:** `fast-quality` is both running (since 21:53, smoke test passed) and configured (`PROFILE=fast-quality` in dgx01's `.env`; the previous file is `.env.bak-before-fast-quality`).
-  - To go back to exact: `PROFILE=lossless` in `.env`, then `~/ds4/ds4 restart`. Or just `~/ds4/ds4 restart lossless` for now.
-  - Lossless on the final binary was checked bit-exact: KL 0 and 100% token match against its reference.
+- **Run it:** `PROFILE=fast-quality ./start.sh`, or `PROFILE=fast-quality` in `.env`.
+- **Upstream Wave 12:** this work was measured on the Wave 11 base and then merged onto upstream Wave 12. Wave 12 changed `max-speed` itself (no relaxed acceptance, no pruning, `OEA=2`), so `fast-quality` is now its own profile block in `start.sh`. Section 7 has the results on the merged build, against Wave 12's `max-speed`.
+- **Comparisons:** sections 1 to 6 compare against **Wave 11's** `max-speed`, the profile ANALYSIS.md measured.
+- **Lossless:** checked bit-exact on the final merged build (KL 0, 100% token match against its reference).
 
 ## Result
 
-`fast-quality` is the max-speed profile with five settings changed. Those settings are its only differences from max-speed (start.sh):
+Against Wave 11's max-speed, `fast-quality` changes these settings (start.sh). After the merge with Wave 12 it also pins three drafting values and drops relaxed acceptance for sampled requests (section 7).
 
 | Variable | max-speed | fast-quality |
 |---|---|---|
@@ -20,6 +18,9 @@ Work on 2026-12-05 on the four-box ring (dgx01–dgx04), following up `~/Desktop
 | `DSGB10_FQ_OEA_ADAPT` (experts that join a batch step's shared core) | each row's top 1 | each row's top 1, plus its second when that weighs at least half as much (`2,0.5`) |
 | `DSGB10_CF_MLP` (the model that decides how many drafts a one-user step verifies) | `cfmlp_wave3.bin`, trained for max-speed's loose acceptance | `cfmlp_cml.bin`, the lossless profile's |
 | `DSGB10_THINK_EXACT`, `DSGB10_THINK_MINK` (`<think>` rows) | exact sampling only (`1`) | also exact routing in narrow steps, 1–2 users (`3`, `6`) |
+| `DSGB10_THINK_OEA` (`<think>` rows in wide steps) | pruned like every row | Wave 12's gentle re-routing, `2,24`, and no pruning (section 7) |
+| `DSGB10_RELAX_MAXT` (relaxed acceptance for sampled requests) | T ≤ 0.25, raw logit gap ≤ 1.8 | **0**: greedy only (section 7) |
+| `DSGB10_COPY_ENTER`, `DSGB10_DRAFT_FP4`, `DSGB10_CF_TAIL` | — | Wave 11's `32`, `111`, `1,0`, not Wave 12's shared values (section 7) |
 
 The fixes in the engine apply to every profile, max-speed included: the guard fix and exact JSON routing (section 1), and the wide-router race (section 3).
 
@@ -248,6 +249,51 @@ The acceptance rule is unchanged: verification is exact, and relaxed acceptance 
 
 Upstream's Wave 12 (`bonellisystems`, after this work started) moved its own max-speed the same way: no relaxed acceptance, no expert pruning, `OEA=2,24,9`, and a new gate. Its engine changes were not merged here. Only its gate model and ratio gate were tried, in the table above.
 
+### 7. Merged onto upstream Wave 12
+
+Wave 12 (upstream, 2026-12-05) arrived during this work, with three relevant changes:
+
+- **Its `max-speed`** dropped relaxed acceptance and expert pruning, moved to `OEA=2,24,9`, and added `THINK_OEA=2,24` for `<think>` rows.
+- **Its own sampler fix** replaces the local one.
+- **New shared drafting values for every profile:** copy drafts after 16 repeated tokens, `DRAFT_FP4=79`, and a deep-draft gate rescale (`CF_TAIL`) fitted for its new gate model.
+
+The merge kept Wave 12's `max-speed` as it is. `fast-quality` became a self-contained block, and the merged build was re-measured. That turned up three things:
+
+- **Wave 12's shared drafting values made fast-quality loop.** With them, held-out long Go code looped (13.3% repeated 8-grams) and a story stopped early. Copy drafts entering after 16 repeated tokens are the cause: `COPY_ENTER=32` alone cleans it up. fast-quality therefore pins `COPY_ENTER=32 DRAFT_FP4=111 CF_TAIL=1,0`, and with those the merged build reproduces the pre-merge long-answer results exactly (worst 1.07% and 2.66%).
+- **Relaxed acceptance for sampled requests looped at T=0.2.** Wave 11's rule for T ≤ 0.25 compared raw logits (gap ≤ 1.8, a ratio of about 1/8,000 at T=0.2). 18 long T=0.2 answers each:
+
+  | Setting | Looped | Worst | tok/s |
+  |---|---|---|---|
+  | fast-quality with Wave 11's sampled rule | 1 | 18.8% | 124 |
+  | no relaxed acceptance for sampled requests (`RELAX_MAXT=0`, now in the profile) | **0** | 0.27% | 110 |
+  | a temperature-consistent gap (`RELAX_TGAP=0.4`) | 0 | 0.32% | 111 |
+  | lossless | 0 | 0.09% | 80 |
+
+- **`<think>` rows in multi-user steps deliberated longer when pruned, as with one user.** With Wave 12's `THINK_OEA=2,24`, and `<think>` rows it re-routes exempt from pruning (a change in `norm_router.cu`; Wave 12's own `max-speed` doesn't prune, so it is unaffected), 8 thinking users did better:
+  - failures 0 + 3 → **0 + 1** of 256
+  - median reasoning 926 → **777** tokens (lossless about 776)
+  - wall time 1,003 → **899 s**
+
+Results on the merged build, all from the same day:
+
+| | lossless | Wave 12 max-speed | fast-quality |
+|---|---|---|---|
+| 1 user, chat / code tok/s (T=0) | 81 / 140 | 89 / 163 | **119–126 / 221–233** |
+| 1 user, chat / code tok/s (T=1) | — | 93 / 150 | **104 / 193** |
+| 8 users tok/s | — | 391 | **466–480** |
+| 16 users tok/s | — | 578 | **647–662** |
+| Thinking, 8 users: failures of 256 / wall time | — | 0 + 1 / 858 s | 0 + 1 / 899 s |
+| Thinking, 1 user: runaways of 32 / wall time | — | 0 / 229 s | 0 / 243 s |
+| Tool calls and JSON under load, broken | — | — | 0 of 960 (three runs) |
+| Long answers T=0, looped (worst repeated 8-grams) | — | 0 of 8 held-out (1.8%) | 0 of 15 (2.7%) |
+| Long answers T=0.2, looped of 18 | 0 | — | 0 |
+| Single-request JSON and tool calls | — | — | 39 of 40 |
+| Long-context recall, 64K + 128K | 14 of 14 | 13 of 14 | 13 and 12 of 14 (all misses: the aggregation subtask) |
+
+On this build fast-quality is 1.34–1.41× Wave 12's `max-speed` for one user, 1.2× at 8 users and 1.14× at 16. Its quality checks are clean, and its thinking is about as good as Wave 12's.
+
+Wave 12's frontend has a thinking budget (`--thinking-reserve`) that makes long reasoning wrap up. Since the merge, no profile had a runaway on the 8-user probe, so those figures can't be compared with sections 1–6.
+
 ## Trade-offs and options
 
 - **More 16-user throughput:** `MS_SET="FQ_OEA_ADAPT=2,0.7"` gives KL 0.141 at 16 users instead of 0.118, at about half the remaining step-time cost against max-speed.
@@ -266,6 +312,7 @@ Upstream's Wave 12 (`bonellisystems`, after this work started) moved its own max
 | `FQ_OEA_ADAPT=K,T` | ranks below K join the batch core when their weight is at least T of the row's top weight (narrow and wide paths) |
 | `FQ_ROW0_K0=K` | a session's first row (committed whatever the drafts) keeps its top K, added to the batch core |
 | `FQ_THINK_K0=K` | with `THINK_EXACT` bits 2 and 4: `<think>` rows keep their top K instead of being routed exactly |
+| `THINK_OEA=K0,KP` (upstream Wave 12) | wide steps: `<think>` rows keep their top K0 within the top KP; they are now also exempt from wide pruning |
 | `FQ_SESS_ROW0=1` | every session's first row is spared the singleton prune (narrow path) |
 | `FQ_EXACT_LAYERS=a,b,…` | listed layers route exactly |
 | `FQ_RELAX_DELTA=d` | relaxed accept only if p(top) − p(draft) ≤ d |
@@ -280,7 +327,7 @@ Measurement only:
 - `TF_NTOP=N` with `TF_TOPDUMP=FILE`: top-N dumps in `--batch-tf`.
 - `--batch C@O`: a session's context is golden positions [O, C) at positions 0…
 
-## Test kit (dgx01, `~/ds4/fq/`; results in `~/ds4/logs/fq/<label>/` and `~/ds4/logs/fq-tf/`)
+## Test kit (on the test ring, not part of this repo; results under `~/ds4/logs/fq/<label>/` and `~/ds4/logs/fq-tf/` there)
 
 | Script | Purpose |
 |---|---|
