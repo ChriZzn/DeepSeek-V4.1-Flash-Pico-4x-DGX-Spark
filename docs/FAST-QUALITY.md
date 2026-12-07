@@ -1,10 +1,10 @@
 # fast-quality: Wave 11 max-speed with its quality bugs fixed, at most of its speed
 
-Work on 2026-12-05 and 2026-12-06 on a four-box DGX Spark ring, following up an A/B analysis of the max-speed and lossless profiles (not in this repo).
+Work on 2026-12-05 and 2026-12-06 on a four-box DGX Spark ring (TP4, switchless ConnectX-7 ring, hairpin on, 16 slots), following up an A/B comparison of the max-speed and lossless profiles on the same ring. That comparison found broken tool-call/JSON answers under load, more thinking runaways, and repetitive long answers at low temperature in max-speed.
 
 - **Run it:** `PROFILE=fast-quality ./start.sh`, or `PROFILE=fast-quality` in `.env`.
 - **Upstream Wave 12:** this work was measured on the Wave 11 base and then merged onto upstream Wave 12. Wave 12 changed `max-speed` itself (no relaxed acceptance, no pruning, `OEA=2`), so `fast-quality` is now its own profile block in `start.sh`. Section 7 has the results on the merged build, against Wave 12's `max-speed`.
-- **Comparisons:** sections 1 to 6 compare against **Wave 11's** `max-speed`, the profile ANALYSIS.md measured.
+- **Comparisons:** sections 1 to 6 compare against **Wave 11's** `max-speed`, the profile that A/B measured.
 - **Lossless:** checked bit-exact on the final merged build (KL 0, 100% token match against its reference).
 
 ## Result
@@ -41,7 +41,7 @@ Same build, same benchmark (`tools/bench/bench.py`), T=0 unless marked. The firs
 
 How the T=1 and thinking rows were measured:
 
-- **T=1** is the server's default when a client sends no temperature, which is what ANALYSIS.md found the production client does. T=1 never uses relaxed acceptance. Each run's figure is the median of 8 requests.
+- **T=1** is the server's default when a client sends no temperature, as many OpenAI-compatible clients do. T=1 never uses relaxed acceptance. Each run's figure is the median of 8 requests.
   - The lossless gate model is why fast-quality is faster than max-speed here.
   - The comparison is against max-speed as shipped. Max-speed with the same gate model was not measured, and would probably gain at T=1 too.
 - **Thinking, 8 at once:** the median, across hard thinking tasks, of each task's own tok/s.
@@ -70,7 +70,7 @@ Columns:
 | Check | lossless | max-speed as shipped | max-speed, fixed build | fast-quality |
 |---|---|---|---|---|
 | Tool calls and JSON-mode answers, 16 clients, broken | — | 6 of 1,920 (and 1–4 per 960 in earlier runs) | **0 of 1,920** | **0 of 960**, twice (and 0 of 1,920 with `OEA=2`) |
-| Thinking probe, failed tasks (runaways + wrong answers), same 256 tasks | 1 + 1 of 256 (0.8%) | 2.6% runaways (ANALYSIS.md) | 12 + 0 of 256 (4.7%) | **15 + 4 of 1,024 (1.9%)** in four runs; p = 0.01 against the fixed build's max-speed, p = 0.18 against lossless |
+| Thinking probe, failed tasks (runaways + wrong answers), same 256 tasks | 1 + 1 of 256 (0.8%) | 2.6% runaways (the earlier A/B) | 12 + 0 of 256 (4.7%) | **15 + 4 of 1,024 (1.9%)** in four runs; p = 0.01 against the fixed build's max-speed, p = 0.18 against lossless |
 | Long answers, tuning set (7 × 3,000 tokens): looped texts / worst repeated 8-grams | 0 / 0.0% | same as the fixed build (the fixes don't touch one-user steps) | 3 / 18.7% | **0 / 1.1%** |
 | Long answers, held-out set (8 × 3,000 tokens, never used for tuning): looped texts / worst | 0 / 0.6% | — | 2 / 37.0% (plus one at 7.6%) | **0 / 2.7%** |
 | Perplexity of its own long answers (tuning set; held-out set) | 1.104; 1.103 | — | 1.537; 1.446 | 1.290; 1.236 |
@@ -79,7 +79,7 @@ Columns:
 | Thinking probe, 1 user (32 tasks): runaways / median reasoning tokens | — | — | 1 / 1,124 | **0 / 764** (twice) |
 | JSON and tool calls, single requests, 1K and 64K context, thinking off and on (`full_bench` structured) | 39 of 40 | 39 of 40 | — | **39 of 40** |
 
-The thinking probe has 256 hard tasks a run (exact base64 decoding at low effort), 8 at once. A runaway is a task that thinks until the 8,000-token limit and never answers. It is a deliberately hard synthetic task: its rates are not production rates (ANALYSIS.md).
+The thinking probe has 256 hard tasks a run (exact base64 decoding at low effort), 8 at once. A runaway is a task that thinks until the 8,000-token limit and never answers. It is a deliberately hard synthetic task: its rates are not production rates.
 
 The one miss among fast-quality's 40 single requests is an arithmetic slip: the order total was given as 111.73 instead of 111.23. Lossless also misses one item in that group; which item was not recorded.
 
@@ -87,7 +87,7 @@ Before exact `<think>` routing on narrow steps, a second request missed. A think
 
 ## What was wrong, and what changed
 
-### 1. Tool calls and JSON broken under load: the guards lost track of their sessions (fixed; commit `449ede6`)
+### 1. Tool calls and JSON broken under load: the guards lost track of their sessions (fixed; commit `0ec15a2`)
 
 The DSML guard and the `<think>` guard route tool-call and thinking rows exactly. Each keeps a per-session (position, token) chain on the GPU, and every step's sampling moves the chain on.
 
@@ -96,7 +96,7 @@ When a batch run ends, its queued step is discarded. Runs end when a new request
 The next run then started behind the chain, so the check no longer matched. The guard stayed off until a `｜DSML｜` or `<think>` token appeared again:
 
 - Inside a tool call, rows were pruned again. Measured: `<｜DSML｜parameter name="` lost in a 96-row step.
-- `<think>` sits in the prompt, so it never appears again. `THINK_EXACT` stopped guarding after a request's first pause. That is why ANALYSIS.md found that `THINK_EXACT=7` "did not help".
+- `<think>` sits in the prompt, so it never appears again. `THINK_EXACT` stopped guarding after a request's first pause. That is why `THINK_EXACT=7` seemed not to help in the earlier A/B.
 
 **Fix:** the host re-seeds the guard state at the start of every decode run (`Model::guard_seed`), from the tokens actually sent and the prompt's tail. `response_format: json_object` requests are also routed exactly, not only sampled exactly.
 
@@ -142,7 +142,7 @@ Task 186, the most frequent wrong answer, is wrong in lossless too. Exact routin
 
 The 8-user probe is unchanged by this: wide steps keep pruning. It gave 3 + 1 of 256 failed at 52.7 tok/s per stream. Upstream's Wave 12 makes the same choice for narrow steps (`THINK_EXACT=3`).
 
-### 3. Race in the wide router (fixed; commit `d34f742`)
+### 3. Race in the wide router (fixed; commit `efc67bd`)
 
 `k_oea_pass2` is a programmatic dependent launch. It read the batch core that `k_oea_pass1` writes without `griddepcontrol.wait`. Every wide step above 32 rows (8 or 16 users with drafts) could see part of the core or none, and its rows then kept little more than their top 2 experts.
 
@@ -327,26 +327,15 @@ Measurement only:
 - `TF_NTOP=N` with `TF_TOPDUMP=FILE`: top-N dumps in `--batch-tf`.
 - `--batch C@O`: a session's context is golden positions [O, C) at positions 0…
 
-## Test kit (on the test ring, not part of this repo; results under `~/ds4/logs/fq/<label>/` and `~/ds4/logs/fq-tf/` there)
+## How it was measured
 
-| Script | Purpose |
+All runs were on the ring above, through the OpenAI-compatible API unless noted, one configuration per fresh restart. The test scripts were specific to that setup and are not included; what they did:
+
+| Test | What it does |
 |---|---|
-| `fqtest.sh <label> <profile> "<MS_DROP>" "<MS_SET>" tests…` | restart into a configuration, then run the tests: `speed`, `speedT1`, `t1x`, `c1`, `concjson:N` (tool calls and JSON mode, 16 clients), `nrfjson:N` (JSON asked in the prompt only), `decode:N` (thinking runaways), `degen` / `degen2` (long answers, tuning and held-out sets), `kl` |
-| `fq_harness.sh PLAN` | teacher-forced KL sweep; plan lines `label np\|ms sessions rows steps [VAR=value…]`. Golden set: `golden1/` |
-| `fq_kl.py REF CAND [META]` | KL, flips and bad tokens per kind |
-| `fq_rescore.py FILE.jsonl` | re-score prompt-only JSON answers by their last top-level JSON value |
-
-Label directories behind the tables:
-
-| Profile | Labels |
-|---|---|
-| fast-quality, final (with exact `<think>` routing on narrow steps) | `fqt-final`, `fqt-final-q` |
-| fast-quality, adaptive core and lossless gate model | `fqg-final`, `fqg-sp2`, `fqg-ref3`, `fq-cml`, `g-cml-t05`, `fqg-rq` |
-| one-user thinking and the long-thinking prompt | `th1-*`, `srv-*`, `ll-final2`, `ms-srv`, `fq-live` |
-| fast-quality, adaptive core with max-speed's gate model | `fq-ad-final`, `fqD`, `fqD-sp2` |
-| gate experiments | `g-*`, `fq-cml-dd5` |
-| fast-quality with `OEA=2` | `fq-final`, `fq-speed2`, `fq-sp3`, `fqC` |
-| earlier candidates | `fqA`, `fqB` |
-| max-speed | `ms-rf`, `ms-final`, `ms-sp3`, `ms-t1-3` (and `ms-t1-1`, `ms-t1-2`) |
-| lossless | `ll-dec`, `ll-final`, `ll-ref`; and `~/ds4/logs/ab-1204` |
-| relaxed-acceptance experiments | `rx-*`, `rr-inf2`, `lz512`, `lz512g`, `fq-gate`, `fq-g3c4`, `fq-g25c4` |
+| speed | `tools/bench/bench.py` c1 (one user, 5 chat + 5 code requests, 512 tokens, medians) and distinct 8 / 16 users; T=1 with 8–16 requests per kind |
+| tool calls / JSON under load | 16 clients, 23 JSON-mode and tool-call prompts with known answers, 960–1,920 requests, T=0; counts invalid JSON, wrong values, broken tool calls |
+| long answers | 7 (tuning) + 8 (held-out) prompts, 3,000 tokens each, one user; repeated 4/8-grams, perplexity of the chosen tokens; T=0.2 runs repeated 6× with fresh seeds |
+| thinking probe | 256 hard exact-decode tasks at low effort, 8 at once (and 32 tasks one at a time); runaways (8,000 tokens without an answer) and wrong answers |
+| teacher-forced KL | engine batch mode (`--batch-tf`, `--batch C@O`, `DSGB10_TF_NTOP` / `DSGB10_TF_TOPDUMP`): 16 sessions of golden model text forced through the batch shapes serving uses; top-20 KL against the same build without pruning |
+| single requests, recall | `bench/full_bench.py` sections `structured` and RULER at 64K / 128K |
